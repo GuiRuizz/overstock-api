@@ -90,7 +90,7 @@ func connect(ctx context.Context) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pgxpool.New(ctx, url)
+	return server.OpenDB(ctx, url)
 }
 
 func createAdmin(ctx context.Context, args []string) error {

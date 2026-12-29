@@ -150,7 +150,6 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp.ExpiresAt = resp.ExpiresAt.UTC()
 	if body.Client == api.App {
 		resp.Token = &token
 	} else {

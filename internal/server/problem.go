@@ -29,6 +29,8 @@ func writeBody(w http.ResponseWriter, status int, contentType string, body any) 
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+var errNotFound = problemError{Status: http.StatusNotFound, Code: "not_found"}
+
 // problemError is an error the client should see.
 type problemError api.Problem
 
