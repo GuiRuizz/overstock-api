@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -17,13 +20,26 @@ const (
 	argonKeyLen = 32
 )
 
-// argonSlots limits how many hashes run at once, so many sign-ins cannot exhaust the memory.
+// argonSlots limits how many requests hash at once. That bounds the memory hashing uses. The memory
+// of waiting requests is bounded by argonWait and the small body of a sign-in.
 var argonSlots = make(chan struct{}, 4)
 
-func argon(secret, salt []byte, time, memory uint32) []byte {
-	argonSlots <- struct{}{}
-	defer func() { <-argonSlots }()
-	return argon2.IDKey(secret, salt, time, memory, 1, argonKeyLen)
+const argonWait = 2 * time.Second
+
+// takeArgonSlot must succeed before a request hashes anything. Call release after the last hash.
+func takeArgonSlot(ctx context.Context) (release func(), err error) {
+	ctx, cancel := context.WithTimeout(ctx, argonWait)
+	defer cancel()
+	select {
+	case argonSlots <- struct{}{}:
+		return func() { <-argonSlots }, nil
+	case <-ctx.Done():
+		return nil, problemError{Status: http.StatusServiceUnavailable, Code: "server_busy"}
+	}
+}
+
+func argon(secret, salt []byte, passes, memory uint32) []byte {
+	return argon2.IDKey(secret, salt, passes, memory, 1, argonKeyLen)
 }
 
 // hashPassword returns the hash with its parameters, in the usual PHC format.
@@ -40,8 +56,8 @@ func verifyPassword(hash, password string) (bool, error) {
 	if len(parts) != 6 {
 		return false, fmt.Errorf("stored password hash has %d parts", len(parts))
 	}
-	var memory, time uint32
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=1", &memory, &time); err != nil {
+	var memory, passes uint32
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=1", &memory, &passes); err != nil {
 		return false, fmt.Errorf("stored password hash: %w", err)
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
@@ -52,5 +68,5 @@ func verifyPassword(hash, password string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("stored password hash: %w", err)
 	}
-	return subtle.ConstantTimeCompare(argon([]byte(password), salt, time, memory), want) == 1, nil
+	return subtle.ConstantTimeCompare(argon([]byte(password), salt, passes, memory), want) == 1, nil
 }

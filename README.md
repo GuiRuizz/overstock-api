@@ -79,6 +79,17 @@ npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 - Serve the web and the API from the same address. In development, proxy `/api` from the web's dev server.
 - After 10 failed attempts for one username, sign-in with it is refused for up to 15 minutes.
 
+If the only administrator forgets the password, someone with access to the database can recover. Deactivate that user, then run `create-admin` with a **new** username:
+
+```sql
+BEGIN;
+UPDATE users SET active = false, version = version + 1 WHERE username = 'ana';
+DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = 'ana');
+COMMIT;
+```
+
+The new administrator can then set a new password for the old user and activate it again.
+
 A new operation needs an entry in `allowedRoles` and, once it works, in `built`, both in `internal/server/server.go`. A test compares the roles with `x-roles` in the contract.
 
 ## Layout
