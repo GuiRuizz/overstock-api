@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Overstock API
-  version: 1.0.0
+  version: 1.0.1
   summary: Stock locations, counts, order picking and ERP sync status for the Overstock web and app.
   description: |
     **Scope.** Version 1 requirements of the Overstock specification. FR and AC numbers refer to it.
@@ -1489,12 +1489,12 @@ components:
       properties:
         id: { type: string, format: uuid }
         code: { type: string, examples: [A03] }
-        xMm: { type: integer, description: 'Centre of the column on the floor, along X.' }
-        yMm: { type: integer, description: 'Centre of the column on the floor, along Y.' }
-        widthMm: { type: integer }
-        depthMm: { type: integer }
+        xMm: { type: integer, description: 'Centre of the column on the floor, along X. Seen from above, X points right.' }
+        yMm: { type: integer, description: 'Centre of the column on the floor, along Y. Seen from above, Y points up.' }
+        widthMm: { type: integer, description: 'Along X when `rotationDeg` is 0.' }
+        depthMm: { type: integer, description: 'Along Y when `rotationDeg` is 0.' }
         heightMm: { type: integer, description: 'Total height. Levels divide it equally.' }
-        rotationDeg: { type: integer, description: 'Counter-clockwise, seen from above.' }
+        rotationDeg: { type: integer, description: 'Around the centre, counter-clockwise, seen from above.' }
         levels:
           type: array
           description: Lowest first.
