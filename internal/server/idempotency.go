@@ -29,7 +29,7 @@ func (s *server) idempotent(w http.ResponseWriter, r *http.Request, key uuid.UUI
 ) {
 	userID := currentSession(r.Context()).user.Id
 	var response []byte
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		// If another request holds the same key, this waits until that one commits or rolls back.
 		tag, err := tx.Exec(ctx, `

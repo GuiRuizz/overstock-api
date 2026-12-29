@@ -25,7 +25,9 @@ func insert(t *testing.T, sql string, args ...any) (id uuid.UUID) {
 func resetWarehouse(t *testing.T) {
 	t.Helper()
 	_, err := ownerDB.Exec(t.Context(), `
-		TRUNCATE orders, count_locations, counts, placement_boxes, placements, skus, locations, columns;
+		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
+		TRUNCATE stock_movements, sync_runs, orders, count_locations, counts, placement_boxes, placements, skus, locations, columns;
+		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
 		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1`)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +60,7 @@ const (
 
 func addSku(t *testing.T, code string) uuid.UUID {
 	t.Helper()
-	return insert(t, "INSERT INTO skus (warehouse_id, code, name) SELECT id, $1, 'Trousers' FROM warehouses", code)
+	return insert(t, "INSERT INTO skus (warehouse_id, lexos_id, code, name) SELECT id, gen_random_uuid(), $1, 'Trousers' FROM warehouses", code)
 }
 
 func visitAll(t *testing.T, countID uuid.UUID) {
@@ -148,8 +150,12 @@ func TestStockSettings(t *testing.T) {
 	}
 	exec("UPDATE warehouses SET stock_mode_chosen_at = now() - interval '20 days'")
 	insert(t, insertCount, "completed", false, "4 days")
+	insert(t, insertCount, "cancelled", false, "1 day") // does not move the due date
 	open := insert(t, insertCount, "open", false, nil)
 	settings := getSettings(t, admin)
+	if last := settings.Schedule.LastCompletedAt; last == nil || time.Since(*last) < 3*24*time.Hour {
+		t.Errorf("last completed at %v", last)
+	}
 	if settings.Schedule.Status != api.Overdue || settings.OpenCountId == nil || *settings.OpenCountId != open {
 		t.Errorf("4 days after a count, every 3 days: %+v", settings)
 	}
@@ -191,6 +197,12 @@ func TestChangeToFixedNeedsAFullCount(t *testing.T) {
 	column := newColumn(t, admin, "A01", 2)
 	placement := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, nil, 0)
 	refused("no count", "full_count_required")
+
+	cancelled := insert(t, insertCount, "cancelled", true, "1 hour")
+	visitAll(t, cancelled)
+	exec("UPDATE placements SET loose_units = 5, total_units = 5, quantity_recorded_at = now()")
+	refused("the full count was cancelled", "full_count_required")
+	exec("UPDATE placements SET loose_units = NULL, total_units = NULL, quantity_recorded_at = NULL")
 
 	partial := insert(t, insertCount, "completed", true, "3 hours")
 	visitAll(t, partial)

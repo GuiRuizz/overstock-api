@@ -109,7 +109,7 @@ func (s *server) UpdateStockSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var settings api.StockSettings
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR UPDATE")
 		if err != nil {

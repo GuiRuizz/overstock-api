@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,32 +22,21 @@ func scanUser(row pgx.CollectableRow) (u api.User, err error) {
 }
 
 func (s *server) ListUsers(w http.ResponseWriter, r *http.Request, params api.ListUsersParams) {
-	limit := 50
-	if params.Limit != nil {
-		limit = *params.Limit
-	}
-	var after []byte
-	if params.Cursor != nil {
-		var err error
-		if after, err = base64.RawURLEncoding.DecodeString(*params.Cursor); err != nil {
-			writeError(w, r, invalid(api.FieldError{Field: "cursor", Code: "invalid"}))
-			return
-		}
+	limit := pageLimit(params.Limit)
+	after, err := decodeCursor(params.Cursor)
+	if err != nil {
+		writeError(w, r, err)
+		return
 	}
 	rows, _ := s.db.Query(r.Context(),
-		"SELECT "+userColumns+" FROM users WHERE username > $1 ORDER BY username LIMIT $2", string(after), limit+1)
+		"SELECT "+userColumns+" FROM users WHERE username > $1 ORDER BY username LIMIT $2", after, limit+1)
 	users, err := pgx.CollectRows(rows, scanUser)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	page := api.UserPage{Items: users}
-	if len(users) > limit {
-		page.Items = users[:limit]
-		next := base64.RawURLEncoding.EncodeToString([]byte(users[limit-1].Username))
-		page.NextCursor = &next
-	}
-	writeJSON(w, http.StatusOK, page)
+	items, next := cutPage(users, limit, func(u api.User) string { return u.Username })
+	writeJSON(w, http.StatusOK, api.UserPage{Items: items, NextCursor: next})
 }
 
 func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.CreateUserParams) {
@@ -109,7 +97,7 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	}
 
 	var updated api.User
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		// Locking every active administrator stops two requests from removing the last two at once.
 		rows, _ := tx.Query(ctx, "SELECT "+userColumns+` FROM users

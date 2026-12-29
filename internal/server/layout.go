@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -137,10 +136,9 @@ func addLevels(ctx context.Context, tx pgx.Tx, warehouseID, columnID uuid.UUID, 
 // shortcut: `location_in_use` is not checked, because picks do not exist yet; the pull request that
 // adds them must refuse here while an unfinished order could undo a pick from one of these levels.
 func removeLevels(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, keep int) error {
-	// Whoever places stock locks the location first, so nothing can arrive after this.
-	_, err := tx.Exec(ctx, `
-		SELECT FROM locations WHERE column_id = $1 AND level > $2 AND removed_at IS NULL ORDER BY id FOR UPDATE`,
-		columnID, keep)
+	// Whoever places stock locks the location first, so nothing can arrive after this. All levels are
+	// locked, because addLevels touches the lower ones next and that would break the order of the locks.
+	_, err := tx.Exec(ctx, "SELECT FROM locations WHERE column_id = $1 ORDER BY id FOR UPDATE", columnID)
 	if err != nil {
 		return err
 	}
@@ -185,7 +183,7 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 		return
 	}
 	var column api.Column
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR SHARE")
 		if err != nil {
@@ -225,7 +223,7 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 }
 
 func (s *server) DeleteColumn(w http.ResponseWriter, r *http.Request, columnID uuid.UUID, params api.DeleteColumnParams) {
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR SHARE")
 		if err != nil {
@@ -261,56 +259,23 @@ func (s *server) GetLocation(w http.ResponseWriter, r *http.Request, locationID 
 	writeJSON(w, http.StatusOK, contents)
 }
 
-// readContents uses one query, so the version always belongs to the placements beside it.
-func readContents(ctx context.Context, q querier, w warehouse, locationID uuid.UUID) (api.LocationContents, error) {
-	contents := api.LocationContents{Placements: []api.Placement{}}
-	now := time.Now()
-	rows, _ := q.Query(ctx, `
-		SELECT c.id, c.code, l.level, l.version,
-			p.id, p.version, p.loose_units, p.total_units, p.quantity_recorded_at, p.reserved_units, p.last_seen_at,
-			p.reported_missing_at, s.id, s.code, s.name, s.photo_url,
-			(SELECT coalesce(json_agg(json_build_object('unitsPerBox', b.units_per_box, 'count', b.boxes) ORDER BY b.units_per_box), '[]')
-				FROM placement_boxes b WHERE b.placement_id = p.id)
-		FROM locations l JOIN columns c ON c.id = l.column_id
-			LEFT JOIN (placements p JOIN skus s ON s.id = p.sku_id) ON p.location_id = l.id AND p.present
-		WHERE l.id = $1 AND l.warehouse_id = $2 AND l.removed_at IS NULL
-		ORDER BY s.code`, locationID, w.id)
-	defer rows.Close()
-	found := false
-	for rows.Next() {
-		found = true
-		var columnID uuid.UUID
-		var columnCode string
-		var level int
-		var id, skuID *uuid.UUID
-		var version, reserved, loose, total *int
-		var lastSeen *time.Time
-		var skuCode, skuName *string
-		var p api.Placement
-		var boxes []api.BoxCount
-		err := rows.Scan(&columnID, &columnCode, &level, &contents.Version,
-			&id, &version, &loose, &total, &p.QuantityRecordedAt, &reserved, &lastSeen,
-			&p.ReportedMissingAt, &skuID, &skuCode, &skuName, &p.Sku.PhotoUrl, &boxes)
-		if err != nil {
-			return contents, err
-		}
-		contents.Location = w.locationRef(locationID, columnID, columnCode, level)
-		if id == nil {
-			continue // the location is empty
-		}
-		p.Id, p.Version, p.ReservedUnits, p.LastSeenAt, p.Location = *id, *version, *reserved, *lastSeen, contents.Location
-		p.Sku.Id, p.Sku.Code, p.Sku.Name = *skuID, *skuCode, *skuName
-		p.PossiblyOutdated = w.possiblyOutdated(columnID, p.LastSeenAt, now)
-		if total != nil {
-			p.Quantity = &api.StockQuantity{Boxes: boxes, LooseUnits: *loose, TotalUnits: *total}
-		}
-		contents.Placements = append(contents.Placements, p)
-	}
-	if err := rows.Err(); err != nil {
-		return contents, err
-	}
-	if !found {
+func readContents(ctx context.Context, q querier, w warehouse, locationID uuid.UUID) (contents api.LocationContents, err error) {
+	// The version comes first. If a change lands between the two queries, the version is the older
+	// one, and a count that sends it back is refused instead of overwriting the change.
+	var columnID uuid.UUID
+	var columnCode string
+	var level int
+	err = q.QueryRow(ctx, `
+		SELECT c.id, c.code, l.level, l.version FROM locations l JOIN columns c ON c.id = l.column_id
+		WHERE l.id = $1 AND l.warehouse_id = $2 AND l.removed_at IS NULL`, locationID, w.id).
+		Scan(&columnID, &columnCode, &level, &contents.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return contents, errNotFound
 	}
-	return contents, nil
+	if err != nil {
+		return contents, err
+	}
+	contents.Location = w.locationRef(locationID, columnID, columnCode, level)
+	contents.Placements, err = readPlacements(ctx, q, w, "p.present AND p.location_id = $2", locationID)
+	return contents, err
 }

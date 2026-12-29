@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,7 +62,7 @@ func runTests(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 	defer ownerDB.Close()
-	if testAPI, err = New(testDB, "1.2.3"); err != nil {
+	if testAPI, err = New(testDB, NewSyncer(testDB, nil, time.Hour), "1.2.3"); err != nil {
 		return 0, err
 	}
 	return m.Run(), nil
@@ -117,7 +118,7 @@ func TestHealthAndReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed.Close()
-	withoutDB, err := New(closed, "1.0.0")
+	withoutDB, err := New(closed, NewSyncer(closed, nil, time.Hour), "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
