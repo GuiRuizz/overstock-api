@@ -26,10 +26,10 @@ func resetWarehouse(t *testing.T) {
 	t.Helper()
 	_, err := ownerDB.Exec(t.Context(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
-		TRUNCATE stock_movements, sync_runs, picks, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns;
+		TRUNCATE stock_movements, sync_runs, picks, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
-		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1,
-			floor_width_mm = NULL, floor_depth_mm = NULL`)
+		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1;
+		INSERT INTO rooms (warehouse_id, name) SELECT id, 'Sala principal' FROM warehouses`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +264,8 @@ func TestModeChangeWaitsForALayoutChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	_, err = tx.Exec(t.Context(), `INSERT INTO columns (warehouse_id, code, x_mm, y_mm, width_mm, depth_mm, height_mm, rotation_deg)
-		SELECT id, 'A02', 0, 0, 1, 1, 1, 0 FROM warehouses`)
+	_, err = tx.Exec(t.Context(), `INSERT INTO columns (warehouse_id, code, x_mm, y_mm, width_mm, depth_mm, height_mm, rotation_deg, room_id)
+		SELECT warehouse_id, 'A02', 0, 0, 1, 1, 1, 0, id FROM rooms`)
 	if err != nil {
 		t.Fatal(err)
 	}
