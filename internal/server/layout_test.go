@@ -183,11 +183,9 @@ func TestLocationContents(t *testing.T) {
 
 	known := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, 103, 4)
 	insert(t, insertPlacement, addSku(t, "SKU002"), column.Levels[0].Id, false, nil, 0)
-	_, err := ownerDB.Exec(t.Context(), "UPDATE placements SET loose_units = 3 WHERE id = $1", known)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = ownerDB.Exec(t.Context(), "INSERT INTO placement_boxes (placement_id, units_per_box, boxes) VALUES ($1, 20, 2), ($1, 12, 5)", known)
+	_, err := ownerDB.Exec(t.Context(), `
+		WITH b AS (INSERT INTO placement_boxes (placement_id, units_per_box, boxes) VALUES ($1, 20, 2), ($1, 12, 5))
+		UPDATE placements SET loose_units = 3 WHERE id = $1`, known)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +200,10 @@ func TestLocationContents(t *testing.T) {
 	}
 
 	decode[api.StockSettings](t, patchSettings(t, admin, `"stockMode":"volatile","countIntervalDays":3`), 200)
-	_, err = ownerDB.Exec(t.Context(), `UPDATE placements SET last_seen_at = now() - interval '5 days', loose_units = NULL,
-		total_units = NULL, quantity_recorded_at = NULL WHERE id = $1`, known)
+	_, err = ownerDB.Exec(t.Context(), `
+		WITH b AS (DELETE FROM placement_boxes WHERE placement_id = $1)
+		UPDATE placements SET last_seen_at = now() - interval '5 days', loose_units = NULL, total_units = NULL,
+			quantity_recorded_at = NULL WHERE id = $1`, known)
 	if err != nil {
 		t.Fatal(err)
 	}
