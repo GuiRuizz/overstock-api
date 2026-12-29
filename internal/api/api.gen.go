@@ -312,8 +312,10 @@ type BoxCount struct {
 // Column defines model for Column.
 type Column struct {
 	// Code Examples: A03
-	Code    string `json:"code"`
-	DepthMm int    `json:"depthMm"`
+	Code string `json:"code"`
+
+	// DepthMm Along Y when `rotationDeg` is 0.
+	DepthMm int `json:"depthMm"`
 
 	// HeightMm Total height. Levels divide it equally.
 	HeightMm int                `json:"heightMm"`
@@ -322,15 +324,17 @@ type Column struct {
 	// Levels Lowest first.
 	Levels []LocationRef `json:"levels"`
 
-	// RotationDeg Counter-clockwise, seen from above.
+	// RotationDeg Around the centre, counter-clockwise, seen from above.
 	RotationDeg int `json:"rotationDeg"`
 	Version     int `json:"version"`
-	WidthMm     int `json:"widthMm"`
 
-	// XMm Centre of the column on the floor, along X.
+	// WidthMm Along X when `rotationDeg` is 0.
+	WidthMm int `json:"widthMm"`
+
+	// XMm Centre of the column on the floor, along X. Seen from above, X points right.
 	XMm int `json:"xMm"`
 
-	// YMm Centre of the column on the floor, along Y.
+	// YMm Centre of the column on the floor, along Y. Seen from above, Y points up.
 	YMm int `json:"yMm"`
 }
 

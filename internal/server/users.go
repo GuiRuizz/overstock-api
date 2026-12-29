@@ -128,7 +128,7 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 			}
 		}
 		if before == nil {
-			return problemError{Status: http.StatusNotFound, Code: "not_found"}
+			return errNotFound
 		}
 		if before.Version != body.Version {
 			return conflict("version_conflict")

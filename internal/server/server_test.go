@@ -22,6 +22,7 @@ import (
 
 var (
 	testDB  *pgxpool.Pool
+	ownerDB *pgxpool.Pool // adds rows that the API cannot write yet
 	testAPI http.Handler
 )
 
@@ -52,10 +53,14 @@ func runTests(m *testing.M) (code int, err error) {
 	if _, err := migrations.Up(ctx, devdb.OwnerURL); err != nil {
 		return 0, err
 	}
-	if testDB, err = pgxpool.New(ctx, devdb.APIURL); err != nil {
+	if testDB, err = OpenDB(ctx, devdb.APIURL); err != nil {
 		return 0, err
 	}
 	defer testDB.Close()
+	if ownerDB, err = OpenDB(ctx, devdb.OwnerURL); err != nil {
+		return 0, err
+	}
+	defer ownerDB.Close()
 	if testAPI, err = New(testDB, "1.2.3"); err != nil {
 		return 0, err
 	}
@@ -65,7 +70,7 @@ func runTests(m *testing.M) (code int, err error) {
 func serveTest(handler http.Handler, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
-	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+	if got := w.Header().Get("Cache-Control"); got != "no-store" && !(r.URL.Path == basePath+"/layout" && got == "private, no-cache") {
 		panic(fmt.Sprintf("%s %s: Cache-Control = %q", r.Method, r.URL.Path, got))
 	}
 	return w

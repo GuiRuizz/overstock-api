@@ -254,13 +254,14 @@ func TestHashingSlotsAreLimited(t *testing.T) {
 	for range cap(argonSlots) {
 		argonSlots <- struct{}{}
 	}
-	defer func() {
+	free := sync.OnceFunc(func() {
 		for range cap(argonSlots) {
 			<-argonSlots
 		}
-	}()
+	})
+	defer free()
 
-	username := newUsername()
+	username := addUser(t, api.Staff).Username
 	start := time.Now()
 	wantProblem(t, login(username, testPassword, "app"), 503, "server_busy")
 	if waited := time.Since(start); waited < argonWait || waited > argonWait+time.Second {
@@ -270,11 +271,17 @@ func TestHashingSlotsAreLimited(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	start = time.Now()
-	r := newRequest("POST", basePath+"/auth/login", "", userLogin(username, testPassword, "app"))
-	serveTest(testAPI, r.WithContext(ctx))
-	if waited := time.Since(start); waited > argonWait/2 {
-		t.Errorf("a cancelled request waited %s", waited)
+	for range maxAttempts {
+		r := newRequest("POST", basePath+"/auth/login", "", userLogin(username, testPassword, "app"))
+		serveTest(testAPI, r.WithContext(ctx))
 	}
+	if waited := time.Since(start); waited > argonWait/2 {
+		t.Errorf("cancelled requests waited %s", waited)
+	}
+
+	// None of them took a slot, so none counts as an attempt.
+	free()
+	signIn(t, username)
 }
 
 func createUser(token, key, body string) *httptest.ResponseRecorder {

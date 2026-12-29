@@ -3,12 +3,24 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+// hashRequest identifies a request, for idempotent. Do not use it for a body that holds a password,
+// because this hash is fast to guess from.
+func hashRequest(r *http.Request, body any) ([]byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append([]byte(r.Method+" "+r.URL.Path+"\n"), b...))
+	return sum[:], nil
+}
 
 // idempotent runs change once for each key of the current user and answers with its result.
 // The key, the change and the response are saved in one transaction, so a retry finds all or nothing.
