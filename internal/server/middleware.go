@@ -37,7 +37,7 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-// logRequests gives each request an ID, logs its result and turns a panic into a 500.
+// logRequests gives each request an ID, forbids caching, logs its result and turns a panic into a 500.
 // It logs neither the query nor any header, because they can hold credentials.
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +45,8 @@ func logRequests(next http.Handler) http.Handler {
 		id := rand.Text()
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
 		w.Header().Set("X-Request-Id", id)
+		// Keeps user data off the browser's disk. An operation meant to be cached can replace it.
+		w.Header().Set("Cache-Control", "no-store")
 		rec := &statusRecorder{ResponseWriter: w}
 
 		defer func() {

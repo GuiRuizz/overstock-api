@@ -2,17 +2,21 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/term"
 
 	"github.com/GuiRuizz/overstock-api/internal/server"
 	"github.com/GuiRuizz/overstock-api/migrations"
@@ -21,8 +25,10 @@ import (
 const usage = `Usage: overstock-api <command>
 
 Commands:
-  serve      Run the API
-  migrate    Apply pending database migrations`
+  serve                                    Run the API
+  migrate                                  Apply pending database migrations
+  create-admin <username> <display name>   Create the first administrator. Asks for the password,
+                                           or reads it from standard input`
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -39,6 +45,8 @@ func main() {
 		err = serve(ctx)
 	case "migrate":
 		err = migrate(ctx)
+	case "create-admin":
+		err = createAdmin(ctx, os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -85,6 +93,64 @@ func connect(ctx context.Context) (*pgxpool.Pool, error) {
 	return pgxpool.New(ctx, url)
 }
 
+func createAdmin(ctx context.Context, args []string) error {
+	if len(args) != 2 {
+		return errors.New("create-admin needs a username and a display name")
+	}
+	password, err := readPassword()
+	if err != nil {
+		return err
+	}
+	db, err := connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := server.CreateFirstAdmin(ctx, db, args[0], args[1], password); err != nil {
+		return err
+	}
+	slog.Info("administrator created", "username", args[0])
+	return nil
+}
+
+func readPassword() (string, error) {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	var typed [2]string
+	for i, prompt := range []string{"Password: ", "Repeat the password: "} {
+		fmt.Fprint(os.Stderr, prompt)
+		b, err := term.ReadPassword(fd)
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return "", err
+		}
+		typed[i] = string(b)
+	}
+	if typed[0] != typed[1] {
+		return "", errors.New("the passwords differ")
+	}
+	return typed[0], nil
+}
+
+func cleanUpHourly(ctx context.Context, db *pgxpool.Pool) {
+	for {
+		if err := server.Cleanup(ctx, db); err != nil && ctx.Err() == nil {
+			slog.Error("cleanup failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+	}
+}
+
 func serve(ctx context.Context) error {
 	db, err := connect(ctx)
 	if err != nil {
@@ -104,6 +170,7 @@ func serve(ctx context.Context) error {
 		IdleTimeout:       2 * time.Minute,
 	}
 
+	go cleanUpHourly(ctx, db)
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	slog.Info("listening", "address", srv.Addr)
