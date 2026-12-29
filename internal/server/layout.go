@@ -25,7 +25,7 @@ func (w warehouse) locationRef(id, columnID uuid.UUID, columnCode string, level 
 // readColumns returns one column, or all of them if columnID is nil.
 func readColumns(ctx context.Context, q querier, w warehouse, columnID *uuid.UUID) ([]api.Column, error) {
 	rows, _ := q.Query(ctx, `
-		SELECT c.id, c.code, c.x_mm, c.y_mm, c.width_mm, c.depth_mm, c.height_mm, c.rotation_deg, c.version,
+		SELECT c.id, c.room_id, c.code, c.x_mm, c.y_mm, c.width_mm, c.depth_mm, c.height_mm, c.rotation_deg, c.version,
 			array_agg(l.id ORDER BY l.level), array_agg(l.level ORDER BY l.level)
 		FROM columns c JOIN locations l ON l.column_id = c.id AND l.removed_at IS NULL
 		WHERE c.warehouse_id = $1 AND c.removed_at IS NULL AND ($2::uuid IS NULL OR c.id = $2)
@@ -33,7 +33,7 @@ func readColumns(ctx context.Context, q querier, w warehouse, columnID *uuid.UUI
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c api.Column, err error) {
 		var ids []uuid.UUID
 		var levels []int
-		err = row.Scan(&c.Id, &c.Code, &c.XMm, &c.YMm, &c.WidthMm, &c.DepthMm, &c.HeightMm, &c.RotationDeg, &c.Version,
+		err = row.Scan(&c.Id, &c.RoomId, &c.Code, &c.XMm, &c.YMm, &c.WidthMm, &c.DepthMm, &c.HeightMm, &c.RotationDeg, &c.Version,
 			&ids, &levels)
 		for i, id := range ids {
 			c.Levels = append(c.Levels, w.locationRef(id, c.Id, c.Code, levels[i]))
@@ -53,12 +53,17 @@ func (s *server) GetLayout(w http.ResponseWriter, r *http.Request, params api.Ge
 		writeError(w, r, err)
 		return
 	}
-	body, err := json.Marshal(api.Layout{WarehouseId: wh.id, Floor: wh.floor, Columns: columns})
+	rooms, err := readRooms(r.Context(), s.db, wh.id, nil)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	// The body holds the mode, the floor and every column, so its hash changes exactly when they do.
+	body, err := json.Marshal(api.Layout{WarehouseId: wh.id, Floor: rooms[0].Floor, Rooms: rooms, Columns: columns})
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	// The body holds the mode, every room and every column, so its hash changes exactly when they do.
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))
 	w.Header().Set("ETag", etag)
 	// The browser may keep the layout, but must ask whether it is current, and whether the user is signed in.
@@ -81,13 +86,15 @@ func etagMatches(ifNoneMatch, etag string) bool {
 	return false
 }
 
+// SetFloorSize is for clients that do not know rooms.
 func (s *server) SetFloorSize(w http.ResponseWriter, r *http.Request) {
 	var body api.FloorSize
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	_, err := s.db.Exec(r.Context(), "UPDATE warehouses SET floor_width_mm = $2, floor_depth_mm = $3 WHERE id = $1",
+	_, err := s.db.Exec(r.Context(), `
+		UPDATE rooms SET floor_width_mm = $2, floor_depth_mm = $3, version = version + 1 WHERE id = `+firstRoom,
 		currentSession(r.Context()).user.Warehouse.Id, body.WidthMm, body.DepthMm)
 	if err != nil {
 		writeError(w, r, err)
@@ -112,11 +119,14 @@ func (s *server) CreateColumn(w http.ResponseWriter, r *http.Request, params api
 		if err != nil {
 			return nil, err
 		}
+		if err := checkRoom(ctx, tx, wh.id, body.RoomId); err != nil {
+			return nil, err
+		}
 		var id uuid.UUID
 		err = tx.QueryRow(ctx, `
-			INSERT INTO columns (warehouse_id, code, x_mm, y_mm, width_mm, depth_mm, height_mm, rotation_deg)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-			wh.id, body.Code, body.XMm, body.YMm, body.WidthMm, body.DepthMm, body.HeightMm, body.RotationDeg).Scan(&id)
+			INSERT INTO columns (warehouse_id, code, x_mm, y_mm, width_mm, depth_mm, height_mm, rotation_deg, room_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, `+firstRoom+`)) RETURNING id`,
+			wh.id, body.Code, body.XMm, body.YMm, body.WidthMm, body.DepthMm, body.HeightMm, body.RotationDeg, body.RoomId).Scan(&id)
 		if violates(err, "columns_code_key") {
 			return nil, conflict("column_code_taken")
 		}
@@ -216,6 +226,9 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 		if err != nil {
 			return err
 		}
+		if err := checkRoom(ctx, tx, wh.id, body.RoomId); err != nil {
+			return err
+		}
 		if err := lockColumn(ctx, tx, wh.id, columnID, body.Version); err != nil {
 			return err
 		}
@@ -230,9 +243,9 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 		_, err = tx.Exec(ctx, `
 			UPDATE columns SET code = coalesce($2, code), x_mm = coalesce($3, x_mm), y_mm = coalesce($4, y_mm),
 				width_mm = coalesce($5, width_mm), depth_mm = coalesce($6, depth_mm), height_mm = coalesce($7, height_mm),
-				rotation_deg = coalesce($8, rotation_deg), version = version + 1
+				rotation_deg = coalesce($8, rotation_deg), room_id = coalesce($9, room_id), version = version + 1
 			WHERE id = $1`,
-			columnID, body.Code, body.XMm, body.YMm, body.WidthMm, body.DepthMm, body.HeightMm, body.RotationDeg)
+			columnID, body.Code, body.XMm, body.YMm, body.WidthMm, body.DepthMm, body.HeightMm, body.RotationDeg, body.RoomId)
 		if violates(err, "columns_code_key") {
 			return conflict("column_code_taken")
 		}

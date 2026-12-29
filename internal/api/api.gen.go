@@ -322,7 +322,8 @@ type Column struct {
 	Id       openapi_types.UUID `json:"id"`
 
 	// Levels Lowest first.
-	Levels []LocationRef `json:"levels"`
+	Levels []LocationRef      `json:"levels"`
+	RoomId openapi_types.UUID `json:"roomId"`
 
 	// RotationDeg Around the centre, counter-clockwise, seen from above.
 	RotationDeg int `json:"rotationDeg"`
@@ -340,27 +341,33 @@ type Column struct {
 
 // ColumnInput defines model for ColumnInput.
 type ColumnInput struct {
-	Code        string `json:"code"`
-	DepthMm     int    `json:"depthMm"`
-	HeightMm    int    `json:"heightMm"`
-	LevelCount  int    `json:"levelCount"`
-	RotationDeg int    `json:"rotationDeg"`
-	WidthMm     int    `json:"widthMm"`
-	XMm         int    `json:"xMm"`
-	YMm         int    `json:"yMm"`
+	Code       string `json:"code"`
+	DepthMm    int    `json:"depthMm"`
+	HeightMm   int    `json:"heightMm"`
+	LevelCount int    `json:"levelCount"`
+
+	// RoomId The first room if omitted.
+	RoomId      *openapi_types.UUID `json:"roomId,omitempty"`
+	RotationDeg int                 `json:"rotationDeg"`
+	WidthMm     int                 `json:"widthMm"`
+	XMm         int                 `json:"xMm"`
+	YMm         int                 `json:"yMm"`
 }
 
 // ColumnUpdate Omitted fields keep their value.
 type ColumnUpdate struct {
-	Code        *string `json:"code,omitempty"`
-	DepthMm     *int    `json:"depthMm,omitempty"`
-	HeightMm    *int    `json:"heightMm,omitempty"`
-	LevelCount  *int    `json:"levelCount,omitempty"`
-	RotationDeg *int    `json:"rotationDeg,omitempty"`
-	Version     int     `json:"version"`
-	WidthMm     *int    `json:"widthMm,omitempty"`
-	XMm         *int    `json:"xMm,omitempty"`
-	YMm         *int    `json:"yMm,omitempty"`
+	Code       *string `json:"code,omitempty"`
+	DepthMm    *int    `json:"depthMm,omitempty"`
+	HeightMm   *int    `json:"heightMm,omitempty"`
+	LevelCount *int    `json:"levelCount,omitempty"`
+
+	// RoomId Moves the column to another room. It keeps its position.
+	RoomId      *openapi_types.UUID `json:"roomId,omitempty"`
+	RotationDeg *int                `json:"rotationDeg,omitempty"`
+	Version     int                 `json:"version"`
+	WidthMm     *int                `json:"widthMm,omitempty"`
+	XMm         *int                `json:"xMm,omitempty"`
+	YMm         *int                `json:"yMm,omitempty"`
 }
 
 // CompleteRequest defines model for CompleteRequest.
@@ -527,8 +534,11 @@ type FloorSize struct {
 type Layout struct {
 	Columns []Column `json:"columns"`
 
-	// Floor Null until an administrator enters it.
-	Floor       *FloorSize         `json:"floor"`
+	// Floor Same as that of the first room. For clients that do not know rooms.
+	Floor *FloorSize `json:"floor"`
+
+	// Rooms Oldest first. There is always one.
+	Rooms       []Room             `json:"rooms"`
 	WarehouseId openapi_types.UUID `json:"warehouseId"`
 }
 
@@ -845,6 +855,36 @@ type ReturnRequest struct {
 // Role `staff` is stock staff: they view stock, pick orders, record moves and carry out counts.
 type Role string
 
+// Room defines model for Room.
+type Room struct {
+	// Floor Null only in the first room, until an administrator enters it.
+	Floor *FloorSize         `json:"floor"`
+	Id    openapi_types.UUID `json:"id"`
+
+	// Name Examples: Mezzanine
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+}
+
+// RoomInput defines model for RoomInput.
+type RoomInput struct {
+	// Floor The floor goes from 0 to `widthMm` along X, and from 0 to `depthMm` along Y.
+	Floor FloorSize `json:"floor"`
+
+	// Name Spaces around it are removed.
+	Name string `json:"name"`
+}
+
+// RoomUpdate Omitted fields keep their value.
+type RoomUpdate struct {
+	// Floor The floor goes from 0 to `widthMm` along X, and from 0 to `depthMm` along Y.
+	Floor *FloorSize `json:"floor,omitempty"`
+
+	// Name Spaces around it are removed.
+	Name    *string `json:"name,omitempty"`
+	Version int     `json:"version"`
+}
+
 // Sku defines model for Sku.
 type Sku struct {
 	Active  bool    `json:"active"`
@@ -1091,6 +1131,9 @@ type OrderId = openapi_types.UUID
 // PlacementId defines model for PlacementId.
 type PlacementId = openapi_types.UUID
 
+// RoomId defines model for RoomId.
+type RoomId = openapi_types.UUID
+
 // UserId defines model for UserId.
 type UserId = openapi_types.UUID
 
@@ -1274,6 +1317,18 @@ type MoveStockParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// CreateRoomParams defines parameters for CreateRoom.
+type CreateRoomParams struct {
+	// IdempotencyKey A new UUID per user action, reused when that action is retried.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// DeleteRoomParams defines parameters for DeleteRoom.
+type DeleteRoomParams struct {
+	// Version Version of the room the user saw.
+	Version int `form:"version" json:"version"`
+}
+
 // ListSkusParams defines parameters for ListSkus.
 type ListSkusParams struct {
 	// Q Text to find in SKU code, name or barcode. Case and accents are ignored, so `calca` finds `Calça`.
@@ -1338,6 +1393,8 @@ type CompleteCountJSONRequestBody = CountComplete
 type FinishCountLocationJSONRequestBody = FinishLocationRequest
 
 // SetFloorSizeJSONRequestBody defines body for SetFloorSize for application/json ContentType.
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type SetFloorSizeJSONRequestBody = FloorSize
 
 // ReportItemNotFoundJSONRequestBody defines body for ReportItemNotFound for application/json ContentType.
@@ -1360,6 +1417,12 @@ type CorrectPlacementJSONRequestBody = CorrectionRequest
 
 // MoveStockJSONRequestBody defines body for MoveStock for application/json ContentType.
 type MoveStockJSONRequestBody = MoveRequest
+
+// CreateRoomJSONRequestBody defines body for CreateRoom for application/json ContentType.
+type CreateRoomJSONRequestBody = RoomInput
+
+// UpdateRoomJSONRequestBody defines body for UpdateRoom for application/json ContentType.
+type UpdateRoomJSONRequestBody = RoomUpdate
 
 // UpdateStockSettingsJSONRequestBody defines body for UpdateStockSettings for application/json ContentType.
 type UpdateStockSettingsJSONRequestBody = StockSettingsUpdate
@@ -1429,8 +1492,10 @@ type ServerInterface interface {
 	// GetLayout Whole warehouse layout
 	// (GET /layout)
 	GetLayout(w http.ResponseWriter, r *http.Request, params GetLayoutParams)
-	// SetFloorSize Set the size of the warehouse floor
+	// SetFloorSize Set the floor size of the first room
 	// (PUT /layout/floor)
+	//
+	// Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	SetFloorSize(w http.ResponseWriter, r *http.Request)
 	// GetLocation Contents of a location
 	// (GET /locations/{locationId})
@@ -1483,6 +1548,15 @@ type ServerInterface interface {
 	// MoveStock Record a move to another location
 	// (POST /placements/{placementId}/moves)
 	MoveStock(w http.ResponseWriter, r *http.Request, placementId PlacementId, params MoveStockParams)
+	// CreateRoom Create a room
+	// (POST /rooms)
+	CreateRoom(w http.ResponseWriter, r *http.Request, params CreateRoomParams)
+	// DeleteRoom Remove an empty room
+	// (DELETE /rooms/{roomId})
+	DeleteRoom(w http.ResponseWriter, r *http.Request, roomId RoomId, params DeleteRoomParams)
+	// UpdateRoom Rename or resize a room
+	// (PATCH /rooms/{roomId})
+	UpdateRoom(w http.ResponseWriter, r *http.Request, roomId RoomId)
 	// ListSkus Search SKUs with their stock figures
 	// (GET /skus)
 	ListSkus(w http.ResponseWriter, r *http.Request, params ListSkusParams)
@@ -3032,6 +3106,119 @@ func (siw *ServerInterfaceWrapper) MoveStock(w http.ResponseWriter, r *http.Requ
 	handler.ServeHTTP(w, r)
 }
 
+// CreateRoom operation middleware
+func (siw *ServerInterfaceWrapper) CreateRoom(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateRoomParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateRoom(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteRoom operation middleware
+func (siw *ServerInterfaceWrapper) DeleteRoom(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "roomId" -------------
+	var roomId RoomId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "roomId", r.PathValue("roomId"), &roomId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "roomId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteRoomParams
+
+	// ------------- Required query parameter "version" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "version", r.URL.Query(), &params.Version, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "version"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "version", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteRoom(w, r, roomId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateRoom operation middleware
+func (siw *ServerInterfaceWrapper) UpdateRoom(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "roomId" -------------
+	var roomId RoomId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "roomId", r.PathValue("roomId"), &roomId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "roomId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateRoom(w, r, roomId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListSkus operation middleware
 func (siw *ServerInterfaceWrapper) ListSkus(w http.ResponseWriter, r *http.Request) {
 
@@ -3529,6 +3716,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/users/{userId}", wrapper.UpdateUser)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/layout", wrapper.GetLayout)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/layout/floor", wrapper.SetFloorSize)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/rooms", wrapper.CreateRoom)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/rooms/{roomId}", wrapper.DeleteRoom)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/rooms/{roomId}", wrapper.UpdateRoom)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/columns", wrapper.CreateColumn)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/columns/{columnId}", wrapper.DeleteColumn)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/columns/{columnId}", wrapper.UpdateColumn)

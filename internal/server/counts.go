@@ -145,7 +145,7 @@ func (s *server) ListCountLocations(w http.ResponseWriter, r *http.Request, id u
 			LEFT JOIN count_locations v ON v.count_id = c.id AND v.location_id = l.id
 			LEFT JOIN users u ON u.id = v.finished_by
 		WHERE c.id = $1 AND ($2::boolean IS NULL OR $2 = (v.count_id IS NOT NULL))
-		ORDER BY k.y_mm, k.x_mm, k.code, l.level`, id, params.Visited)
+		ORDER BY k.room_id, k.y_mm, k.x_mm, k.code, l.level`, id, params.Visited)
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item api.CountLocation, err error) {
 		var locationID, columnID uuid.UUID
 		var columnCode string

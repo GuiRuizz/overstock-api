@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -73,9 +74,10 @@ func (s *server) GetOrder(w http.ResponseWriter, r *http.Request, id uuid.UUID) 
 	writeJSON(w, http.StatusOK, detail)
 }
 
-// seenAt is a place where a SKU is or was, with its position on the floor.
+// seenAt is a place where a SKU is or was, with its position in the room.
 type seenAt struct {
 	api.OtherLocation
+	room uuid.UUID
 	x, y int
 }
 
@@ -177,7 +179,7 @@ func firstPlace(places map[uuid.UUID][]seenAt, n api.OrderLine) *seenAt {
 	return &places[*n.SkuId][0]
 }
 
-// compareWalk puts places in walking order, as counts do: by Y, then X, then code. Unknown places go last.
+// compareWalk puts places in walking order, as counts do: room by room, oldest first, and then by Y, then X, then code. Unknown places go last.
 func compareWalk(a, b *seenAt) int {
 	switch {
 	case a == nil && b == nil:
@@ -187,7 +189,7 @@ func compareWalk(a, b *seenAt) int {
 	case b == nil:
 		return -1
 	}
-	return cmp.Or(cmp.Compare(a.y, b.y), cmp.Compare(a.x, b.x), cmp.Compare(a.Location.Code, b.Location.Code))
+	return cmp.Or(bytes.Compare(a.room[:], b.room[:]), cmp.Compare(a.y, b.y), cmp.Compare(a.x, b.x), cmp.Compare(a.Location.Code, b.Location.Code))
 }
 
 // readPlaces returns where each SKU of the order is recorded, then where it was before, each most
@@ -196,7 +198,7 @@ func readPlaces(ctx context.Context, q querier, w warehouse, orderID uuid.UUID) 
 	now := time.Now()
 	places := map[uuid.UUID][]seenAt{}
 	rows, _ := q.Query(ctx, `
-		SELECT p.sku_id, p.present, p.last_seen_at, l.id, c.id, c.code, l.level, c.x_mm, c.y_mm
+		SELECT p.sku_id, p.present, p.last_seen_at, l.id, c.id, c.code, l.level, c.room_id, c.x_mm, c.y_mm
 		FROM placements p JOIN locations l ON l.id = p.location_id JOIN columns c ON c.id = l.column_id
 		WHERE p.sku_id IN (SELECT n.sku_id FROM order_lines n WHERE n.order_id = $1) AND l.removed_at IS NULL
 		ORDER BY p.present DESC, p.last_seen_at DESC, p.id`, orderID)
@@ -205,7 +207,7 @@ func readPlaces(ctx context.Context, q querier, w warehouse, orderID uuid.UUID) 
 	var level int
 	var place seenAt
 	_, err := pgx.ForEachRow(rows, []any{
-		&skuID, &place.RecordedNow, &place.LastSeenAt, &locationID, &columnID, &columnCode, &level, &place.x, &place.y,
+		&skuID, &place.RecordedNow, &place.LastSeenAt, &locationID, &columnID, &columnCode, &level, &place.room, &place.x, &place.y,
 	}, func() error {
 		place.Location = w.locationRef(locationID, columnID, columnCode, level)
 		place.PossiblyOutdated = w.possiblyOutdated(columnID, place.LastSeenAt, now)
