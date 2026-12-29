@@ -109,7 +109,7 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	}
 
 	var updated api.User
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		// Locking every active administrator stops two requests from removing the last two at once.
 		rows, _ := tx.Query(ctx, "SELECT "+userColumns+` FROM users

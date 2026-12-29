@@ -36,6 +36,16 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// inTx runs f in a transaction, and once more if PostgreSQL ended it to break a deadlock. So f must
+// change nothing outside the database, except variables that it sets again each time.
+func inTx(ctx context.Context, db *pgxpool.Pool, f func(pgx.Tx) error) error {
+	err := pgx.BeginFunc(ctx, db, f)
+	if e := (*pgconn.PgError)(nil); errors.As(err, &e) && e.Code == "40P01" {
+		err = pgx.BeginFunc(ctx, db, f)
+	}
+	return err
+}
+
 func violates(err error, constraint string) bool {
 	e := (*pgconn.PgError)(nil)
 	return errors.As(err, &e) && e.ConstraintName == constraint

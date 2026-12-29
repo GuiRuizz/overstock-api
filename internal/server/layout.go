@@ -137,10 +137,9 @@ func addLevels(ctx context.Context, tx pgx.Tx, warehouseID, columnID uuid.UUID, 
 // shortcut: `location_in_use` is not checked, because picks do not exist yet; the pull request that
 // adds them must refuse here while an unfinished order could undo a pick from one of these levels.
 func removeLevels(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, keep int) error {
-	// Whoever places stock locks the location first, so nothing can arrive after this.
-	_, err := tx.Exec(ctx, `
-		SELECT FROM locations WHERE column_id = $1 AND level > $2 AND removed_at IS NULL ORDER BY id FOR UPDATE`,
-		columnID, keep)
+	// Whoever places stock locks the location first, so nothing can arrive after this. All levels are
+	// locked, because addLevels touches the lower ones next and that would break the order of the locks.
+	_, err := tx.Exec(ctx, "SELECT FROM locations WHERE column_id = $1 ORDER BY id FOR UPDATE", columnID)
 	if err != nil {
 		return err
 	}
@@ -185,7 +184,7 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 		return
 	}
 	var column api.Column
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR SHARE")
 		if err != nil {
@@ -225,7 +224,7 @@ func (s *server) UpdateColumn(w http.ResponseWriter, r *http.Request, columnID u
 }
 
 func (s *server) DeleteColumn(w http.ResponseWriter, r *http.Request, columnID uuid.UUID, params api.DeleteColumnParams) {
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR SHARE")
 		if err != nil {
