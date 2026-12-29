@@ -31,12 +31,15 @@ You need Go; the version in `go.mod` is downloaded if yours is older. Docker is 
    set -a; . ./.env; set +a
    ```
 
-4. Create the tables, then run the API on http://localhost:8090.
+4. Create the tables and the first administrator, then run the API on http://localhost:8090.
 
    ```sh
    go run ./cmd/overstock-api migrate
+   go run ./cmd/overstock-api create-admin ana "Ana Souza"
    go run ./cmd/overstock-api serve
    ```
+
+   `create-admin` asks for the password, which needs 10 characters or more. It works only while there is no active administrator; after that, administrators create users through the API. Use PowerShell or a Linux terminal: in Git Bash on Windows the password would be visible as you type.
 
 `/healthz` tells whether the process runs, and `/readyz` whether it reaches the database. The contract's operations are under `/api/v1`. Those not built yet answer 501 `not_implemented`.
 
@@ -70,11 +73,19 @@ go generate ./internal/api
 npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 ```
 
+## Sign-in
+
+- The app sends `Authorization: Bearer <token>`. The web uses the `__Host-overstock_session` cookie, which browsers accept only over HTTPS or on `localhost`.
+- Serve the web and the API from the same address. In development, proxy `/api` from the web's dev server.
+- After 10 failed attempts for one username, sign-in with it is refused for up to 15 minutes.
+
+A new operation needs an entry in `allowedRoles` and, once it works, in `built`, both in `internal/server/server.go`. A test compares the roles with `x-roles` in the contract.
+
 ## Layout
 
 | Path | Holds |
 |---|---|
-| `cmd/overstock-api` | The program: `serve` and `migrate` |
+| `cmd/overstock-api` | The program: `serve`, `migrate` and `create-admin` |
 | `cmd/dev-postgres` | PostgreSQL for development |
 | `docs` | The contract |
 | `internal/api` | Code generated from the contract. Do not edit |

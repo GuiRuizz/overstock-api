@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,49 +13,135 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/GuiRuizz/overstock-api/docs"
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
 const basePath = "/api/v1"
 
+var (
+	public   []api.Role
+	admins   = []api.Role{api.Admin}
+	everyone = []api.Role{api.Admin, api.Staff}
+)
+
+// allowedRoles is what the server enforces. A test compares it with `x-roles` in the contract.
+var allowedRoles = map[string][]api.Role{
+	"GET /meta":                        public,
+	"POST /auth/login":                 public,
+	"POST /auth/logout":                everyone,
+	"GET /me":                          everyone,
+	"GET /users":                       admins,
+	"POST /users":                      admins,
+	"PATCH /users/{userId}":            admins,
+	"GET /layout":                      everyone,
+	"POST /columns":                    admins,
+	"PATCH /columns/{columnId}":        admins,
+	"DELETE /columns/{columnId}":       admins,
+	"GET /locations/{locationId}":      everyone,
+	"GET /skus":                        everyone,
+	"GET /skus/{skuId}":                everyone,
+	"POST /placements":                 admins,
+	"GET /placements/reported-missing": admins,
+	"POST /placements/{placementId}/corrections":           admins,
+	"POST /placements/{placementId}/moves":                 everyone,
+	"GET /stock-movements":                                 admins,
+	"GET /orders":                                          everyone,
+	"GET /orders/{orderId}":                                everyone,
+	"POST /orders/{orderId}/picking/start":                 everyone,
+	"POST /orders/{orderId}/picking/reallocate":            everyone,
+	"POST /orders/{orderId}/picking/release":               everyone,
+	"POST /orders/{orderId}/picking/complete":              everyone,
+	"POST /orders/{orderId}/picks":                         everyone,
+	"POST /orders/{orderId}/picks/{pickId}/undo":           everyone,
+	"POST /orders/{orderId}/not-found-reports":             everyone,
+	"POST /orders/{orderId}/returns":                       everyone,
+	"GET /stock-settings":                                  everyone,
+	"PATCH /stock-settings":                                admins,
+	"GET /counts":                                          everyone,
+	"POST /counts":                                         everyone,
+	"GET /counts/{countId}":                                everyone,
+	"GET /counts/{countId}/locations":                      everyone,
+	"POST /counts/{countId}/locations/{locationId}/finish": everyone,
+	"GET /counts/{countId}/not-found-skus":                 everyone,
+	"POST /counts/{countId}/complete":                      everyone,
+	"POST /counts/{countId}/cancel":                        admins,
+	"GET /counts/{countId}/result":                         admins,
+	"GET /sync/status":                                     everyone,
+	"GET /integrations/lexos":                              admins,
+	"POST /integrations/lexos/sync-runs":                   admins,
+	"GET /integrations/lexos/sync-runs/{syncRunId}":        admins,
+	"GET /events":                                          everyone,
+}
+
 // built lists the operations that work. All the others answer 501.
 var built = map[string]bool{
-	"GET /meta": true,
+	"GET /meta":             true,
+	"POST /auth/login":      true,
+	"POST /auth/logout":     true,
+	"GET /me":               true,
+	"GET /users":            true,
+	"POST /users":           true,
+	"PATCH /users/{userId}": true,
 }
 
 type server struct {
 	// Nil. It only provides the methods of operations that are not built, which are never called.
 	api.ServerInterface
-	db   *pgxpool.Pool
-	meta api.Meta
+	db        *pgxpool.Pool
+	meta      api.Meta
+	attempts  attempts
+	dummyHash string
 }
 
 // New returns the handler of the whole API.
 func New(db *pgxpool.Pool, minimumAppVersion string) (http.Handler, error) {
-	contract, err := openapi3.NewLoader().LoadFromData(docs.OpenAPI)
+	contract, err := loadContract()
 	if err != nil {
 		return nil, fmt.Errorf("read the contract: %w", err)
 	}
 	s := &server{
-		db:   db,
-		meta: api.Meta{ContractVersion: contract.Info.Version, MinimumAppVersion: minimumAppVersion},
+		db:        db,
+		meta:      api.Meta{ContractVersion: contract.Info.Version, MinimumAppVersion: minimumAppVersion},
+		attempts:  attempts{byID: map[string]attemptCount{}},
+		dummyHash: hashPassword(rand.Text()),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.HandleFunc("/", notFound)
-	api.HandlerWithOptions(s, api.StdHTTPServerOptions{BaseRouter: router{mux}})
-	return logRequests(mux), nil
+	api.HandlerWithOptions(s, api.StdHTTPServerOptions{
+		BaseRouter:       router{ServeMux: mux, server: s, contract: contract},
+		ErrorHandlerFunc: badParameter,
+	})
+
+	// The browser sends the session cookie by itself, so changes from other sites are refused.
+	sameOrigin := http.NewCrossOriginProtection()
+	sameOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeProblem(w, r, api.Problem{Status: http.StatusForbidden, Code: "cross_origin_refused"})
+	}))
+	return logRequests(sameOrigin.Handler(mux)), nil
 }
 
-// router receives the routes from the generated code.
-type router struct{ *http.ServeMux }
+// router receives the routes from the generated code and puts the shared checks in front of them.
+type router struct {
+	*http.ServeMux
+	server   *server
+	contract *openapi3.T
+}
 
 func (m router) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	method, path, _ := strings.Cut(pattern, " ")
-	if !built[pattern] {
+	roles, listed := allowedRoles[pattern]
+	if !listed {
+		panic("no roles for " + pattern)
+	}
+	if built[pattern] {
+		handler = validate(m.contract, method, path, handler)
+	} else {
 		handler = notBuilt
+	}
+	if len(roles) > 0 {
+		handler = m.server.authorize(roles, handler)
 	}
 	m.ServeMux.HandleFunc(method+" "+basePath+path, handler)
 }
@@ -72,4 +159,13 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) GetMeta(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.meta)
+}
+
+// Cleanup deletes ended sessions, and idempotency keys after the 7 days the contract promises.
+func Cleanup(ctx context.Context, db *pgxpool.Pool) error {
+	if _, err := db.Exec(ctx, "DELETE FROM sessions WHERE expires_at <= now()"); err != nil {
+		return err
+	}
+	_, err := db.Exec(ctx, "DELETE FROM idempotency_keys WHERE created_at < now() - interval '7 days'")
+	return err
 }
