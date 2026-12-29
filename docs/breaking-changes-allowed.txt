@@ -1,0 +1,6 @@
+GET /counts/{countId}/not-found-skus removed the required property `items/items/lexosUnits` from the response with the `200` status
+GET /integrations/lexos API path removed without deprecation
+POST /integrations/lexos/sync-runs API path removed without deprecation
+GET /integrations/lexos/sync-runs/{syncRunId} API path removed without deprecation
+GET /skus removed the required property `items/items/lexosUnits` from the response with the `200` status
+GET /skus/{skuId} removed the required property `sku/lexosUnits` from the response with the `200` status

@@ -1,6 +1,6 @@
 -- +goose Up
 -- SKUs come only from the ERP, so the table is still empty in every real database.
-ALTER TABLE skus ADD lexos_id text NOT NULL, ADD UNIQUE (warehouse_id, lexos_id);
+ALTER TABLE skus ADD erp_id text NOT NULL, ADD UNIQUE (warehouse_id, erp_id);
 GRANT INSERT, UPDATE ON skus TO overstock_api;
 
 CREATE TABLE sync_runs (
@@ -21,4 +21,4 @@ GRANT SELECT, INSERT, UPDATE ON sync_runs TO overstock_api;
 -- +goose Down
 DROP TABLE sync_runs;
 REVOKE INSERT, UPDATE ON skus FROM overstock_api;
-ALTER TABLE skus DROP lexos_id;
+ALTER TABLE skus DROP erp_id;

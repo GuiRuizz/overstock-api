@@ -1,6 +1,6 @@
 # overstock-api
 
-Overstock API: business rules, data, Lexos sync and live updates.
+Overstock API: business rules, data, ERP sync and live updates.
 
 Written in Go. The OpenAPI contract in [`docs/openapi.yaml`](docs/openapi.yaml) is its single source.
 
@@ -75,7 +75,7 @@ npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 
 ## Products and stock figures
 
-They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no Lexos adapter yet, so a fake reads them from the file in `ERP_FAKE_FILE`. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. The fake is made up and says nothing about how Lexos works.
+They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no adapter for a real ERP yet (Lexos Hub is the first one planned), so a fake reads them from the file in `ERP_FAKE_FILE`. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. The fake is made up and says nothing about how a real ERP works.
 
 A product that disappears from the source stays as it is. Only its `active` state marks it as inactive.
 

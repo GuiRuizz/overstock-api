@@ -78,15 +78,15 @@ func (e CountScheduleStatus) Valid() bool {
 	}
 }
 
-// Defines values for LexosConnectionState.
+// Defines values for ErpConnectionState.
 const (
-	ActionRequired LexosConnectionState = "action_required"
-	Connected      LexosConnectionState = "connected"
-	NotConnected   LexosConnectionState = "not_connected"
+	ActionRequired ErpConnectionState = "action_required"
+	Connected      ErpConnectionState = "connected"
+	NotConnected   ErpConnectionState = "not_connected"
 )
 
-// Valid indicates whether the value is a known member of the LexosConnectionState enum.
-func (e LexosConnectionState) Valid() bool {
+// Valid indicates whether the value is a known member of the ErpConnectionState enum.
+func (e ErpConnectionState) Valid() bool {
 	switch e {
 	case ActionRequired:
 		return true
@@ -477,6 +477,23 @@ type CurrentUser struct {
 	Warehouse Warehouse `json:"warehouse"`
 }
 
+// ErpConnection defines model for ErpConnection.
+type ErpConnection struct {
+	LastError            *SyncError `json:"lastError"`
+	LastSuccessfulSyncAt *time.Time `json:"lastSuccessfulSyncAt"`
+
+	// Provider The ERP in use, or null when none is set up. `fake` is made-up data (FR-31), and `lexos_hub`
+	// will follow. Others can be added, so clients must accept a value they do not know.
+	Provider      *string             `json:"provider"`
+	RunningSyncId *openapi_types.UUID `json:"runningSyncId"`
+
+	// State `action_required` means an administrator must connect again.
+	State ErpConnectionState `json:"state"`
+}
+
+// ErpConnectionState `action_required` means an administrator must connect again.
+type ErpConnectionState string
+
 // FieldError defines model for FieldError.
 type FieldError struct {
 	Code string `json:"code"`
@@ -505,21 +522,6 @@ type Layout struct {
 	Columns     []Column           `json:"columns"`
 	WarehouseId openapi_types.UUID `json:"warehouseId"`
 }
-
-// LexosConnection defines model for LexosConnection.
-type LexosConnection struct {
-	// Fake True when the fake data source is in use (FR-31).
-	Fake                 bool                `json:"fake"`
-	LastError            *SyncError          `json:"lastError"`
-	LastSuccessfulSyncAt *time.Time          `json:"lastSuccessfulSyncAt"`
-	RunningSyncId        *openapi_types.UUID `json:"runningSyncId"`
-
-	// State `action_required` means an administrator must connect again.
-	State LexosConnectionState `json:"state"`
-}
-
-// LexosConnectionState `action_required` means an administrator must connect again.
-type LexosConnectionState string
 
 // LiveEvent defines model for LiveEvent.
 type LiveEvent struct {
@@ -836,26 +838,26 @@ type Role string
 
 // Sku defines model for Sku.
 type Sku struct {
-	Active  bool               `json:"active"`
-	Barcode *string            `json:"barcode"`
-	Code    string             `json:"code"`
-	Id      openapi_types.UUID `json:"id"`
+	Active  bool    `json:"active"`
+	Barcode *string `json:"barcode"`
+	Code    string  `json:"code"`
 
-	// LexosUnits Stock figure imported from Lexos. Null if none was imported yet.
-	LexosUnits *int   `json:"lexosUnits"`
-	Name       string `json:"name"`
+	// ErpUnits Stock figure imported from the ERP. Null if none was imported yet.
+	ErpUnits *int               `json:"erpUnits"`
+	Id       openapi_types.UUID `json:"id"`
+	Name     string             `json:"name"`
 
-	// NeedsLocation On the FR-7 list.
+	// NeedsLocation On the FR-7 list. Always false for an inactive product.
 	NeedsLocation bool `json:"needsLocation"`
 
-	// OverplacedUnits Placed quantity above the Lexos quantity, or 0. 30 against 20 gives 10 (AC-10).
+	// OverplacedUnits Placed quantity above the ERP quantity, or 0. 30 against 20 gives 10 (AC-10).
 	OverplacedUnits *int    `json:"overplacedUnits"`
 	PhotoUrl        *string `json:"photoUrl"`
 
 	// PlacedUnits Null in volatile mode, like the two fields below.
 	PlacedUnits *int `json:"placedUnits"`
 
-	// UnplacedUnits Lexos quantity minus placed quantity, or 0. 50 and 30 give 20 (AC-9). Computed by the server,
+	// UnplacedUnits ERP quantity minus placed quantity, or 0. 50 and 30 give 20 (AC-9). Computed by the server,
 	// so the answer to Q2 can change the formula without changing clients.
 	UnplacedUnits *int `json:"unplacedUnits"`
 }
@@ -981,10 +983,10 @@ type StoredItem struct {
 
 // SyncError defines model for SyncError.
 type SyncError struct {
-	// Code Overstock code such as `source_unavailable`.
+	// Code Overstock code: source_unavailable, needs_administrator, invalid_data, interrupted or internal. New codes can appear.
 	Code string `json:"code"`
 
-	// Message Written by Overstock. Never raw Lexos output.
+	// Message Written by Overstock. Never raw ERP output.
 	Message    string    `json:"message"`
 	OccurredAt time.Time `json:"occurredAt"`
 }
@@ -1010,7 +1012,7 @@ type SyncRunStatus string
 type SyncStatus struct {
 	LastSuccessfulSyncAt *time.Time `json:"lastSuccessfulSyncAt"`
 
-	// Stale True when the last scheduled syncs did not succeed.
+	// Stale True when the last syncs did not succeed, or the last success is too old.
 	Stale bool `json:"stale"`
 }
 
@@ -1265,7 +1267,7 @@ type MoveStockParams struct {
 
 // ListSkusParams defines parameters for ListSkus.
 type ListSkusParams struct {
-	// Q Text to find in SKU code, name or barcode.
+	// Q Text to find in SKU code, name or barcode. Case and accents are ignored, so `calca` finds `Calça`.
 	Q     *string             `form:"q,omitempty" json:"q,omitempty"`
 	List  *ListSkusParamsList `form:"list,omitempty" json:"list,omitempty"`
 	Limit *Limit              `form:"limit,omitempty" json:"limit,omitempty"`
@@ -1394,7 +1396,7 @@ type ServerInterface interface {
 	// FinishCountLocation Record what is at a location
 	// (POST /counts/{countId}/locations/{locationId}/finish)
 	FinishCountLocation(w http.ResponseWriter, r *http.Request, countId CountId, locationId openapi_types.UUID, params FinishCountLocationParams)
-	// ListSkusNotFoundInCount SKUs with stock in Lexos not found in this count
+	// ListSkusNotFoundInCount SKUs with stock in the ERP not found in this count
 	// (GET /counts/{countId}/not-found-skus)
 	ListSkusNotFoundInCount(w http.ResponseWriter, r *http.Request, countId CountId, params ListSkusNotFoundInCountParams)
 	// GetCountResult How many products were still where recorded
@@ -1403,14 +1405,14 @@ type ServerInterface interface {
 	// StreamEvents Live update stream
 	// (GET /events)
 	StreamEvents(w http.ResponseWriter, r *http.Request)
-	// GetLexosConnection Lexos connection state
-	// (GET /integrations/lexos)
-	GetLexosConnection(w http.ResponseWriter, r *http.Request)
+	// GetErpConnection ERP connection state
+	// (GET /integrations/erp)
+	GetErpConnection(w http.ResponseWriter, r *http.Request)
 	// StartSync Sync now
-	// (POST /integrations/lexos/sync-runs)
+	// (POST /integrations/erp/sync-runs)
 	StartSync(w http.ResponseWriter, r *http.Request, params StartSyncParams)
 	// GetSyncRun Progress and result of a sync
-	// (GET /integrations/lexos/sync-runs/{syncRunId})
+	// (GET /integrations/erp/sync-runs/{syncRunId})
 	GetSyncRun(w http.ResponseWriter, r *http.Request, syncRunId openapi_types.UUID)
 	// GetLayout Whole warehouse layout
 	// (GET /layout)
@@ -2070,11 +2072,11 @@ func (siw *ServerInterfaceWrapper) StreamEvents(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
-// GetLexosConnection operation middleware
-func (siw *ServerInterfaceWrapper) GetLexosConnection(w http.ResponseWriter, r *http.Request) {
+// GetErpConnection operation middleware
+func (siw *ServerInterfaceWrapper) GetErpConnection(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetLexosConnection(w, r)
+		siw.Handler.GetErpConnection(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3530,9 +3532,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/counts/{countId}/cancel", wrapper.CancelCount)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/counts/{countId}/result", wrapper.GetCountResult)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/sync/status", wrapper.GetSyncStatus)
-	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/lexos", wrapper.GetLexosConnection)
-	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/integrations/lexos/sync-runs", wrapper.StartSync)
-	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/lexos/sync-runs/{syncRunId}", wrapper.GetSyncRun)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/erp", wrapper.GetErpConnection)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/integrations/erp/sync-runs", wrapper.StartSync)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/erp/sync-runs/{syncRunId}", wrapper.GetSyncRun)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/events", wrapper.StreamEvents)
 
 	return m
