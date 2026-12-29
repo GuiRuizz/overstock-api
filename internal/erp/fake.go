@@ -15,6 +15,7 @@ type fakeData struct {
 	Unavailable bool      `json:"unavailable"`
 	Products    []Product `json:"products"`
 	Stock       []Stock   `json:"stock"`
+	Orders      []Order   `json:"orders"`
 }
 
 func (f *Fake) read() (data fakeData, err error) {
@@ -39,4 +40,9 @@ func (f *Fake) Products(context.Context) ([]Product, error) {
 func (f *Fake) Stock(context.Context) ([]Stock, error) {
 	data, err := f.read()
 	return data.Stock, err
+}
+
+func (f *Fake) Orders(context.Context) ([]Order, error) {
+	data, err := f.read()
+	return data.Orders, err
 }

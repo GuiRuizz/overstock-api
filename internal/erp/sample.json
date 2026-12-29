@@ -27,5 +27,20 @@
     {"erpId": "fake-10", "units": 75},
     {"erpId": "fake-11", "units": 0},
     {"erpId": "fake-12", "units": 3}
+  ],
+  "orders": [
+    {"erpId": "fake-order-1", "number": "1001", "cancelled": false, "lines": [
+      {"sku": "SKU001", "units": 3}, {"sku": "SKU002", "units": 2}, {"sku": "SKU003", "units": 2}
+    ]},
+    {"erpId": "fake-order-2", "number": "1002", "cancelled": false, "lines": [{"sku": "SKU004", "units": 24}]},
+    {"erpId": "fake-order-3", "number": "1003", "cancelled": false, "lines": [
+      {"sku": "SKU008", "units": 1}, {"sku": "SKU005", "units": 2}, {"sku": "SKU010", "units": 6}, {"sku": "SKU001", "units": 1}
+    ]},
+    {"erpId": "fake-order-4", "number": "1004", "cancelled": false, "lines": [
+      {"sku": "SKU006", "units": 1}, {"sku": "SKU999", "units": 1}
+    ]},
+    {"erpId": "fake-order-5", "number": "1005", "cancelled": false, "lines": [
+      {"sku": "SKU009", "units": 4}, {"sku": "SKU007", "units": 1}
+    ]}
   ]
 }

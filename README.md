@@ -73,11 +73,13 @@ go generate ./internal/api
 npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 ```
 
-## Products and stock figures
+## Products, stock figures and orders
 
 They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no adapter for a real ERP yet (Lexos Hub is the first one planned), so a fake reads them from the file in `ERP_FAKE_FILE`. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. The fake is made up and says nothing about how a real ERP works.
 
-A product that disappears from the source stays as it is. Only its `active` state marks it as inactive.
+A product that disappears from the source stays as it is. Only its `active` state marks it as inactive. An order that disappears stays too; `"cancelled": true` cancels it. Orders that were already picked never change.
+
+Picking works in volatile mode. In fixed mode, reading or picking an order answers 501 `not_implemented`.
 
 ## Sign-in
 

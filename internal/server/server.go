@@ -76,10 +76,19 @@ var allowedRoles = map[string][]api.Role{
 
 // built lists the operations that work. All the others answer 501.
 var built = map[string]bool{
-	"GET /counts":                     true,
-	"POST /counts":                    true,
-	"GET /counts/{countId}":           true,
-	"GET /counts/{countId}/locations": true,
+	"GET /orders":                                          true,
+	"GET /orders/{orderId}":                                true,
+	"POST /orders/{orderId}/picking/start":                 true,
+	"POST /orders/{orderId}/picking/release":               true,
+	"POST /orders/{orderId}/picking/complete":              true,
+	"POST /orders/{orderId}/picks":                         true,
+	"POST /orders/{orderId}/picks/{pickId}/undo":           true,
+	"POST /orders/{orderId}/not-found-reports":             true,
+	"POST /orders/{orderId}/returns":                       true,
+	"GET /counts":                                          true,
+	"POST /counts":                                         true,
+	"GET /counts/{countId}":                                true,
+	"GET /counts/{countId}/locations":                      true,
 	"POST /counts/{countId}/locations/{locationId}/finish": true,
 	"GET /counts/{countId}/not-found-skus":                 true,
 	"POST /counts/{countId}/complete":                      true,

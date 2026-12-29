@@ -133,7 +133,11 @@ func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if err := checkImport(products, stock); err != nil {
+	orders, err := y.source.Orders(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkImport(products, stock, orders); err != nil {
 		return err
 	}
 	return inTx(ctx, y.db, func(tx pgx.Tx) error {
@@ -160,11 +164,71 @@ func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		ordersAdded, ordersAltered, err := importOrders(ctx, tx, orders)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `
 			UPDATE sync_runs SET status = 'succeeded', created = $2, updated = $3, finished_at = clock_timestamp() WHERE id = $1`,
-			runID, added+figuresAdded, altered+figuresAltered)
+			runID, added+figuresAdded+ordersAdded, altered+figuresAltered+ordersAltered)
 		return err
 	})
+}
+
+// importOrders adds new orders and changes those that are not picked yet (FR-26). An order that was
+// picked or cancelled stays as it is. Every statement touches only rows that differ (AC-11).
+func importOrders(ctx context.Context, tx pgx.Tx, orders []erp.Order) (added, altered int, err error) {
+	const received = `json_to_recordset($1::json) AS e ("erpId" text, number text, cancelled boolean, lines json)`
+	// The order is locked before its lines, as in every picking command.
+	_, err = tx.Exec(ctx, `
+		SELECT FROM orders WHERE status = 'open' AND erp_id IN (SELECT e."erpId" FROM `+received+`) ORDER BY id FOR UPDATE`, orders)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, change := range []string{
+		`INSERT INTO orders AS o (warehouse_id, erp_id, number, status)
+		SELECT w.id, e."erpId", e.number, 'open' FROM warehouses w, ` + received + ` WHERE NOT e.cancelled
+		ON CONFLICT (warehouse_id, erp_id) DO UPDATE SET number = excluded.number
+		WHERE o.status = 'open' AND o.number <> excluded.number
+		RETURNING old.id IS NULL`,
+
+		`UPDATE orders o SET status = 'cancelled' FROM ` + received + `
+		WHERE o.erp_id = e."erpId" AND e.cancelled AND o.status = 'open'
+		RETURNING false`,
+
+		`INSERT INTO order_lines AS n (order_id, sku_code, ordered_units)
+		SELECT o.id, l.sku, sum(l.units) FROM ` + received + ` JOIN orders o ON o.erp_id = e."erpId" AND o.status = 'open',
+			json_to_recordset(e.lines) AS l (sku text, units bigint)
+		GROUP BY o.id, l.sku ORDER BY o.id, l.sku
+		ON CONFLICT (order_id, sku_code) DO UPDATE SET ordered_units = excluded.ordered_units
+		WHERE n.ordered_units <> excluded.ordered_units
+		RETURNING old.id IS NULL`,
+
+		`UPDATE order_lines n SET ordered_units = 0 FROM orders o, ` + received + `
+		WHERE n.order_id = o.id AND o.erp_id = e."erpId" AND n.ordered_units > 0 AND (o.status = 'cancelled' OR (
+			o.status = 'open' AND NOT EXISTS (SELECT FROM json_to_recordset(e.lines) AS l (sku text) WHERE l.sku = n.sku_code)
+		))
+		RETURNING false`,
+	} {
+		new, changed, err := countChanges(tx.Query(ctx, change, orders))
+		if err != nil {
+			return 0, 0, err
+		}
+		added, altered = added+new, altered+changed
+	}
+	// Codes can repeat. Active products win, and if several still have the code, nobody can tell which is meant.
+	_, err = tx.Exec(ctx, `
+		UPDATE order_lines n SET sku_id = m.id FROM orders o, (
+			SELECT code, (array_agg(id))[1] AS id FROM (
+				SELECT id, code, rank() OVER (PARTITION BY code ORDER BY active DESC) AS place FROM skus
+			) s WHERE place = 1 GROUP BY code HAVING count(*) = 1
+		) m
+		WHERE n.order_id = o.id AND o.status = 'open' AND n.sku_id IS NULL AND m.code = n.sku_code`)
+	if err != nil {
+		return 0, 0, err
+	}
+	_, err = tx.Exec(ctx, "DELETE FROM picking_sessions v USING orders o WHERE o.id = v.order_id AND o.status = 'cancelled'")
+	return added, altered, err
 }
 
 func countChanges(rows pgx.Rows, _ error) (added, altered int, err error) {
@@ -180,7 +244,7 @@ func countChanges(rows pgx.Rows, _ error) (added, altered int, err error) {
 	return added, altered, err
 }
 
-func checkImport(products []erp.Product, stock []erp.Stock) error {
+func checkImport(products []erp.Product, stock []erp.Stock, orders []erp.Order) error {
 	seen := map[string]bool{}
 	for i, p := range products {
 		if p.ErpID == "" || p.SKU == "" || p.Name == "" {
@@ -197,6 +261,21 @@ func checkImport(products []erp.Product, stock []erp.Stock) error {
 			return fmt.Errorf("%w: the stock of product %q is repeated", erp.ErrInvalidData, f.ErpID)
 		}
 		seen[f.ErpID] = true
+	}
+	seen = map[string]bool{}
+	for i, o := range orders {
+		if o.ErpID == "" || o.Number == "" {
+			return fmt.Errorf("%w: order %d has no ID or number", erp.ErrInvalidData, i)
+		}
+		if seen[o.ErpID] {
+			return fmt.Errorf("%w: order %q is repeated", erp.ErrInvalidData, o.ErpID)
+		}
+		seen[o.ErpID] = true
+		for _, line := range o.Lines {
+			if line.SKU == "" || line.Units <= 0 {
+				return fmt.Errorf("%w: order %q has a line without SKU or units", erp.ErrInvalidData, o.ErpID)
+			}
+		}
 	}
 	return nil
 }

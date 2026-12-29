@@ -26,7 +26,7 @@ func resetWarehouse(t *testing.T) {
 	t.Helper()
 	_, err := ownerDB.Exec(t.Context(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
-		TRUNCATE stock_movements, sync_runs, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns;
+		TRUNCATE stock_movements, sync_runs, picks, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
 		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1,
 			floor_width_mm = NULL, floor_depth_mm = NULL`)
@@ -53,7 +53,7 @@ func patchSettings(t *testing.T, token, change string) *httptest.ResponseRecorde
 const (
 	insertCount = `INSERT INTO counts (warehouse_id, status, with_quantities, started_at, started_by, ended_at)
 		SELECT w.id, $1, $2, now() - interval '30 days', (SELECT id FROM users LIMIT 1), now() - $3::interval FROM warehouses w`
-	insertOrder     = "INSERT INTO orders (warehouse_id, status) SELECT id, $1 FROM warehouses"
+	insertOrder     = "INSERT INTO orders (warehouse_id, erp_id, number, status) SELECT id, gen_random_uuid(), $1, 'open' FROM warehouses"
 	insertPlacement = `INSERT INTO placements (warehouse_id, sku_id, location_id, present, loose_units, total_units,
 			quantity_recorded_at, reserved_units, last_seen_at)
 		SELECT id, $1, $2, $3, $4::bigint, $4::bigint, CASE WHEN $4::bigint IS NOT NULL THEN now() END, $5, now() FROM warehouses`
@@ -230,9 +230,11 @@ func TestChangeToFixedNeedsAFullCount(t *testing.T) {
 	}
 	exec("DELETE FROM counts WHERE id = $1", open)
 
-	order := insert(t, insertOrder, "picking")
+	order := insert(t, insertOrder, "1001")
+	exec(`INSERT INTO picking_sessions (order_id, picker_id, expires_at)
+		SELECT $1, id, now() + interval '1 hour' FROM users LIMIT 1`, order)
 	refused("order being picked", "orders_being_picked")
-	exec("UPDATE orders SET status = 'picked' WHERE id = $1", order)
+	exec("UPDATE picking_sessions SET expires_at = now()")
 
 	if s := decode[api.StockSettings](t, toFixed(), 200); s.StockMode != api.Fixed || s.Schedule != nil {
 		t.Errorf("after the change: %+v", s)
@@ -240,7 +242,7 @@ func TestChangeToFixedNeedsAFullCount(t *testing.T) {
 
 	// Back to volatile: allowed with an order being picked, and the reservations end.
 	exec("UPDATE placements SET reserved_units = 3")
-	exec("UPDATE orders SET status = 'picking'")
+	exec("UPDATE picking_sessions SET expires_at = now() + interval '1 hour'")
 	toVolatile()
 	if n := count(t, "SELECT count(*) FROM placements WHERE reserved_units > 0"); n != 0 {
 		t.Errorf("%d placements still reserved", n)

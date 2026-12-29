@@ -108,8 +108,8 @@ func (s *server) PlaceStock(w http.ResponseWriter, r *http.Request, params api.P
 			if placed.TotalUnits == 0 {
 				return nil, errNoUnits
 			}
-			if change.quantity != nil {
-				placed = addQuantity(*change.quantity, placed, 1)
+			if left := p.left(); p.state.Present && left != nil {
+				placed = addQuantity(*left, placed, 1)
 			}
 			change.quantity, change.entered = &placed, true
 		}
@@ -180,9 +180,9 @@ func (s *server) MoveStock(w http.ResponseWriter, r *http.Request, placementID u
 		in := stockChange{present: true, quantity: moved, reason: api.StockMovementReasonMovedIn}
 		if to.state.Present {
 			in.quantity = nil // unknown, unless both are known
-			if to.state.Quantity != nil && moved != nil {
-				sum := addQuantity(*to.state.Quantity, *moved, 1)
-				in.quantity = &sum
+			if left := to.left(); left != nil && moved != nil {
+				sum := addQuantity(*left, *moved, 1)
+				in.quantity, in.entered = &sum, true
 			}
 		}
 		if moved != nil {
@@ -212,15 +212,14 @@ func (s *server) MoveStock(w http.ResponseWriter, r *http.Request, placementID u
 }
 
 // planMove returns what happens at the source, and the quantity that moves, nil when unknown.
-// shortcut: units picked since the quantity was recorded are not taken off first, because picks do not
-// exist yet; the pull request that adds volatile picking must take them off here.
 func planMove(mode api.StockMode, from placement, asked *api.QuantityInput) (out stockChange, moved *api.StockQuantity, err error) {
 	out.reason = api.StockMovementReasonMovedOut
+	recorded := from.left()
 	if asked == nil {
 		if from.reservedUnits > 0 {
 			return out, nil, conflict("stock_reserved")
 		}
-		return out, from.state.Quantity, nil
+		return out, recorded, nil
 	}
 	quantity := quantityOf(*asked)
 	if quantity.TotalUnits == 0 {
@@ -228,10 +227,10 @@ func planMove(mode api.StockMode, from placement, asked *api.QuantityInput) (out
 	}
 	enough := false
 	var left api.StockQuantity
-	if from.state.Quantity != nil {
-		left, enough = takeQuantity(*from.state.Quantity, quantity)
+	if recorded != nil {
+		left, enough = takeQuantity(*recorded, quantity)
 		// The same total in another mix, such as 24 loose from 2 boxes of 12, is also everything.
-		if !enough && mode == api.Volatile && quantity.TotalUnits == from.state.Quantity.TotalUnits {
+		if !enough && mode == api.Volatile && quantity.TotalUnits == recorded.TotalUnits {
 			left, enough = emptyQuantity(), true
 		}
 	}
@@ -240,7 +239,7 @@ func planMove(mode api.StockMode, from placement, asked *api.QuantityInput) (out
 		if left.TotalUnits < from.reservedUnits {
 			return out, nil, conflict("stock_reserved")
 		}
-		out.present, out.quantity = left.TotalUnits > 0, &left
+		out.present, out.quantity, out.entered = left.TotalUnits > 0, &left, true
 	case mode == api.Fixed:
 		return out, nil, conflict("insufficient_stock")
 	default:

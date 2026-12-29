@@ -147,9 +147,8 @@ func addLevels(ctx context.Context, tx pgx.Tx, warehouseID, columnID uuid.UUID, 
 	return err
 }
 
-// removeLevels removes the levels above keep, unless one of them holds stock.
-// shortcut: `location_in_use` is not checked, because picks do not exist yet; the pull request that
-// adds them must refuse here while an unfinished order could undo a pick from one of these levels.
+// removeLevels removes the levels above keep, unless one of them holds stock or an unfinished order
+// could still undo a pick from it.
 func removeLevels(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, keep int) error {
 	// Whoever places stock locks the location first, so nothing can arrive after this. All levels are
 	// locked, because addLevels touches the lower ones next and that would break the order of the locks.
@@ -172,6 +171,19 @@ func removeLevels(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, keep int) 
 	}
 	if len(contents) > 0 {
 		return problemError{Status: http.StatusConflict, Code: "location_not_empty", Contents: &contents}
+	}
+	var inUse bool
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT FROM locations l JOIN picks k ON k.location_id = l.id AND k.undone_at IS NULL
+				JOIN order_lines n ON n.id = k.line_id JOIN orders o ON o.id = n.order_id AND o.status = 'open'
+			WHERE l.column_id = $1 AND l.level > $2
+		)`, columnID, keep).Scan(&inUse)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return conflict("location_in_use")
 	}
 	_, err = tx.Exec(ctx, "UPDATE locations SET removed_at = now() WHERE column_id = $1 AND level > $2 AND removed_at IS NULL",
 		columnID, keep)
