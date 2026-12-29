@@ -150,7 +150,10 @@ func removeLevels(ctx context.Context, tx pgx.Tx, columnID uuid.UUID, keep int) 
 			JOIN placements p ON p.location_id = l.id AND p.present
 			JOIN skus s ON s.id = p.sku_id
 		WHERE l.column_id = $1 AND l.level > $2 ORDER BY l.level, s.code`, columnID, keep)
-	contents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[api.StoredItem])
+	contents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (i api.StoredItem, err error) {
+		err = row.Scan(&i.LocationCode, &i.SkuCode, &i.Name, &i.TotalUnits)
+		return i, err
+	})
 	if err != nil {
 		return err
 	}
