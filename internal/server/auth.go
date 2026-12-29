@@ -95,17 +95,17 @@ func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, username,
 		return "", err
 	}
 	defer release()
-	if wait := s.attempts.add(username, time.Now()); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		return "", problemError{Status: http.StatusTooManyRequests, Code: "rate_limited"}
-	}
-
 	var passwordHash string
 	err = s.db.QueryRow(r.Context(), "SELECT password_hash FROM users WHERE username = $1 AND active", username).
 		Scan(&passwordHash)
 	known := !errors.Is(err, pgx.ErrNoRows)
 	if known && err != nil {
 		return "", err
+	}
+	// After the lookup, because PostgreSQL refuses some names, and those would be recorded without a hash.
+	if wait := s.attempts.add(username, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		return "", problemError{Status: http.StatusTooManyRequests, Code: "rate_limited"}
 	}
 	if !known {
 		// Take as long as for a real user, so the time does not tell which usernames exist.
