@@ -232,6 +232,34 @@ func TestMoveInVolatileMode(t *testing.T) {
 	if all.From != nil {
 		t.Errorf("still at the source: %+v", all.From)
 	}
+	p = place(t, admin, addSku(t, "SKU004"), levels[0].Id, quantity("2x12", 0))
+	otherMix := decode[api.MoveResult](t, move(admin, p.Id, levels[2].Id, quantity("", 24)), 200)
+	if otherMix.From != nil {
+		t.Errorf("all was moved as loose units, and the source still has %+v", otherMix.From)
+	}
+	wantQuantity(t, otherMix.To, "+24 =24")
+
+	// A known quantity that joins an unknown one gives an unknown one. Both sides were seen now, and
+	// only the side with a known quantity has a date for it.
+	sku = addSku(t, "SKU005")
+	unknown := place(t, admin, sku, levels[3].Id, "")
+	p = place(t, admin, sku, levels[0].Id, quantity("2x12", 0))
+	before := time.Now()
+	_, err := ownerDB.Exec(t.Context(), `UPDATE placements SET last_seen_at = last_seen_at - interval '9 days',
+		quantity_recorded_at = quantity_recorded_at - interval '9 days' WHERE sku_id = $1`, sku)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := decode[api.MoveResult](t, move(admin, p.Id, levels[3].Id, quantity("1x12", 0)), 200)
+	wantQuantity(t, *joined.From, "1x12 +0 =12")
+	wantQuantity(t, joined.To, "unknown")
+	recent := func(at time.Time) bool { return at.After(before.Add(-time.Minute)) }
+	if joined.To.Id != unknown.Id || !recent(joined.From.LastSeenAt) || !recent(joined.To.LastSeenAt) {
+		t.Errorf("last seen: source %s, target %s", joined.From.LastSeenAt, joined.To.LastSeenAt)
+	}
+	if joined.From.QuantityRecordedAt == nil || !recent(*joined.From.QuantityRecordedAt) || joined.To.QuantityRecordedAt != nil {
+		t.Errorf("quantity recorded: source %v, target %v", joined.From.QuantityRecordedAt, joined.To.QuantityRecordedAt)
+	}
 }
 
 func TestCorrectPlacement(t *testing.T) {
@@ -466,7 +494,7 @@ func TestSkus(t *testing.T) {
 	admin := adminToken(t)
 	at := newColumn(t, admin, "A01", 1).Levels[0].Id
 	add := func(code, name string, barcode *string, units *int) uuid.UUID {
-		return insert(t, `INSERT INTO skus (warehouse_id, lexos_id, code, name, barcode, lexos_units)
+		return insert(t, `INSERT INTO skus (warehouse_id, erp_id, code, name, barcode, erp_units)
 			SELECT id, gen_random_uuid(), $1, $2, $3, $4 FROM warehouses`, code, name, barcode, units)
 	}
 	barcode, fifty, twenty, zero := "7891234567895", 50, 20, 0
@@ -482,6 +510,8 @@ func TestSkus(t *testing.T) {
 	for query, want := range map[string]string{
 		"":                              "SKU001 SKU002 SKU003 SKU004 SKU005",
 		"q=" + url.QueryEscape("CALÇA"): "SKU001",
+		"q=calca":                       "SKU001",
+		"q=" + url.QueryEscape("cálcã"): "SKU001",
 		"q=" + url.QueryEscape("%"):     "SKU001",
 		"q=" + url.QueryEscape("_"):     "",
 		"q=345678":                      "SKU001",
@@ -531,10 +561,27 @@ func TestSkus(t *testing.T) {
 		t.Errorf("pages = %s", got)
 	}
 
-	setMode(t, admin, "volatile")
-	if got := listSkus(t, admin, "list=needs_location"); got != "SKU005" {
-		t.Errorf("volatile, needs a location: %s", got)
+	// An inactive product is only found, never asked for a place.
+	inactive := insert(t, `INSERT INTO skus (warehouse_id, erp_id, code, name, barcode, erp_units, active)
+		SELECT id, gen_random_uuid(), 'SÃO-6', 'BONÉ de Lã CAFÉ', 'é-99', 20, false FROM warehouses`)
+	checkInactive := func(needLocation string) {
+		t.Helper()
+		for query, want := range map[string]string{
+			"list=needs_location": needLocation, "q=sao": "SÃO-6", "q=la%20cafe": "SÃO-6", "q=E-99": "SÃO-6", "q=BONE": "SKU005 SÃO-6",
+			"q=" + url.QueryEscape("LÃ"): "SÃO-6", "": "SKU001 SKU002 SKU002 SKU003 SKU004 SKU005 SÃO-6",
+		} {
+			if got := listSkus(t, admin, query); got != want {
+				t.Errorf("with an inactive product, %q: %s, want %s", query, got, want)
+			}
+		}
+		if s := decode[api.SkuDetail](t, call("GET", "/skus/"+inactive.String(), admin, ""), 200).Sku; s.Active || s.NeedsLocation {
+			t.Errorf("inactive product = %+v", s)
+		}
 	}
+	checkInactive("SKU001 SKU005")
+
+	setMode(t, admin, "volatile")
+	checkInactive("SKU005")
 	if got := listSkus(t, admin, "list=overplaced"); got != "" {
 		t.Errorf("volatile, overplaced: %s", got)
 	}

@@ -23,7 +23,7 @@ var (
 
 // Product has the ERP's own ID, which identifies it, and the SKU code that people see.
 type Product struct {
-	LexosID  string  `json:"lexosId"`
+	ErpID    string  `json:"erpId"`
 	SKU      string  `json:"sku"`
 	Name     string  `json:"name"`
 	Barcode  *string `json:"barcode"`
@@ -32,6 +32,6 @@ type Product struct {
 }
 
 type Stock struct {
-	LexosID string `json:"lexosId"`
-	Units   int    `json:"units"`
+	ErpID string `json:"erpId"`
+	Units int    `json:"units"`
 }

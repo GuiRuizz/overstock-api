@@ -139,11 +139,11 @@ func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
 	return inTx(ctx, y.db, func(tx pgx.Tx) error {
 		// Both statements touch only rows that differ, so a repeated sync changes nothing (AC-11).
 		added, altered, err := countChanges(tx.Query(ctx, `
-			INSERT INTO skus AS s (warehouse_id, lexos_id, code, name, barcode, photo_url, active)
-			SELECT w.id, p."lexosId", p.sku, p.name, p.barcode, p."photoUrl", p.active
+			INSERT INTO skus AS s (warehouse_id, erp_id, code, name, barcode, photo_url, active)
+			SELECT w.id, p."erpId", p.sku, p.name, p.barcode, p."photoUrl", p.active
 			FROM warehouses w, json_to_recordset($1::json)
-				AS p ("lexosId" text, sku text, name text, barcode text, "photoUrl" text, active boolean)
-			ON CONFLICT (warehouse_id, lexos_id) DO UPDATE SET code = excluded.code, name = excluded.name,
+				AS p ("erpId" text, sku text, name text, barcode text, "photoUrl" text, active boolean)
+			ON CONFLICT (warehouse_id, erp_id) DO UPDATE SET code = excluded.code, name = excluded.name,
 				barcode = excluded.barcode, photo_url = excluded.photo_url, active = excluded.active
 			WHERE (s.code, s.name, s.barcode, s.photo_url, s.active)
 				IS DISTINCT FROM (excluded.code, excluded.name, excluded.barcode, excluded.photo_url, excluded.active)
@@ -153,10 +153,10 @@ func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
 		}
 		// A figure for an unknown product is left out. If the product is new, the next sync brings both.
 		figuresAdded, figuresAltered, err := countChanges(tx.Query(ctx, `
-			UPDATE skus s SET lexos_units = f.units
-			FROM warehouses w, json_to_recordset($1::json) AS f ("lexosId" text, units bigint)
-			WHERE s.warehouse_id = w.id AND s.lexos_id = f."lexosId" AND s.lexos_units IS DISTINCT FROM f.units
-			RETURNING old.lexos_units IS NULL`, stock))
+			UPDATE skus s SET erp_units = f.units
+			FROM warehouses w, json_to_recordset($1::json) AS f ("erpId" text, units bigint)
+			WHERE s.warehouse_id = w.id AND s.erp_id = f."erpId" AND s.erp_units IS DISTINCT FROM f.units
+			RETURNING old.erp_units IS NULL`, stock))
 		if err != nil {
 			return err
 		}
@@ -183,20 +183,20 @@ func countChanges(rows pgx.Rows, _ error) (added, altered int, err error) {
 func checkImport(products []erp.Product, stock []erp.Stock) error {
 	seen := map[string]bool{}
 	for i, p := range products {
-		if p.LexosID == "" || p.SKU == "" || p.Name == "" {
+		if p.ErpID == "" || p.SKU == "" || p.Name == "" {
 			return fmt.Errorf("%w: product %d has no ID, SKU or name", erp.ErrInvalidData, i)
 		}
-		if seen[p.LexosID] {
-			return fmt.Errorf("%w: product %q is repeated", erp.ErrInvalidData, p.LexosID)
+		if seen[p.ErpID] {
+			return fmt.Errorf("%w: product %q is repeated", erp.ErrInvalidData, p.ErpID)
 		}
-		seen[p.LexosID] = true
+		seen[p.ErpID] = true
 	}
 	seen = map[string]bool{}
 	for _, f := range stock {
-		if seen[f.LexosID] {
-			return fmt.Errorf("%w: the stock of product %q is repeated", erp.ErrInvalidData, f.LexosID)
+		if seen[f.ErpID] {
+			return fmt.Errorf("%w: the stock of product %q is repeated", erp.ErrInvalidData, f.ErpID)
 		}
-		seen[f.LexosID] = true
+		seen[f.ErpID] = true
 	}
 	return nil
 }
@@ -236,14 +236,18 @@ func (s *server) GetSyncRun(w http.ResponseWriter, r *http.Request, id uuid.UUID
 
 func (s *server) GetSyncStatus(w http.ResponseWriter, r *http.Request) {
 	var status api.SyncStatus
-	// Stale means that neither of the last two finished runs succeeded.
+	// Stale means that neither of the last two finished runs succeeded, or that the last success is
+	// older than three intervals, as when nothing runs any more.
 	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT max(finished_at) FROM sync_runs WHERE warehouse_id = $1 AND status = 'succeeded'),
-			NOT EXISTS (
+		WITH success AS (
+			SELECT finished_at FROM sync_runs WHERE warehouse_id = $1 AND status = 'succeeded' ORDER BY id DESC LIMIT 1
+		)
+		SELECT (SELECT finished_at FROM success),
+			EXISTS (SELECT FROM success WHERE finished_at < clock_timestamp() - 3 * $2::interval) OR NOT EXISTS (
 				SELECT FROM (
 					SELECT status FROM sync_runs WHERE warehouse_id = $1 AND status <> 'running' ORDER BY id DESC LIMIT 2
 				) latest WHERE status = 'succeeded'
-			)`, currentSession(r.Context()).user.Warehouse.Id).Scan(&status.LastSuccessfulSyncAt, &status.Stale)
+			)`, currentSession(r.Context()).user.Warehouse.Id, s.syncer.interval).Scan(&status.LastSuccessfulSyncAt, &status.Stale)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -251,13 +255,15 @@ func (s *server) GetSyncStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-func (s *server) GetLexosConnection(w http.ResponseWriter, r *http.Request) {
+func (s *server) GetErpConnection(w http.ResponseWriter, r *http.Request) {
 	warehouseID := currentSession(r.Context()).user.Warehouse.Id
-	_, fake := s.syncer.source.(*erp.Fake)
-	connection := api.LexosConnection{State: api.NotConnected, Fake: fake}
+	connection := api.ErpConnection{State: api.NotConnected}
+	if _, fake := s.syncer.source.(*erp.Fake); fake {
+		connection.Provider = new("fake")
+	}
 	var latestCode *string
 	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT max(finished_at) FROM sync_runs WHERE warehouse_id = $1 AND status = 'succeeded'),
+		SELECT (SELECT finished_at FROM sync_runs WHERE warehouse_id = $1 AND status = 'succeeded' ORDER BY id DESC LIMIT 1),
 			(SELECT id FROM sync_runs WHERE warehouse_id = $1 AND status = 'running'),
 			(SELECT error_code FROM sync_runs WHERE warehouse_id = $1 AND status <> 'running' ORDER BY id DESC LIMIT 1)`,
 		warehouseID).Scan(&connection.LastSuccessfulSyncAt, &connection.RunningSyncId, &latestCode)

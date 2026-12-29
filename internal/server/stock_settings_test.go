@@ -60,7 +60,7 @@ const (
 
 func addSku(t *testing.T, code string) uuid.UUID {
 	t.Helper()
-	return insert(t, "INSERT INTO skus (warehouse_id, lexos_id, code, name) SELECT id, gen_random_uuid(), $1, 'Trousers' FROM warehouses", code)
+	return insert(t, "INSERT INTO skus (warehouse_id, erp_id, code, name) SELECT id, gen_random_uuid(), $1, 'Trousers' FROM warehouses", code)
 }
 
 func visitAll(t *testing.T, countID uuid.UUID) {

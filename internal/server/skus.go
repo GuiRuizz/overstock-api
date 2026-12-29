@@ -10,6 +10,12 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
+// plainText is the SQL to compare text whatever its case and accents: it splits "Ç" into "c" and a
+// mark, and drops the marks. The collation makes this work whatever the database's own locale is.
+func plainText(value string) string {
+	return `regexp_replace(normalize(lower(` + value + ` COLLATE "pg_c_utf8"), NFD), '[\u0300-\u036f]', '', 'g')`
+}
+
 // readSkus returns SKUs with their figures. $1 is the warehouse and $2 tells whether it is in fixed
 // mode; condition can use f, the figures, and args from $3 on.
 func readSkus(ctx context.Context, q querier, w warehouse, condition string, args ...any) ([]api.Sku, error) {
@@ -18,19 +24,19 @@ func readSkus(ctx context.Context, q querier, w warehouse, condition string, arg
 			SELECT sku_id, coalesce(sum(total_units), 0)::bigint AS units FROM placements
 			WHERE warehouse_id = $1 AND present GROUP BY sku_id
 		), figures AS (
-			-- greatest ignores null, so without a Lexos figure nothing is unplaced or overplaced.
+			-- greatest ignores null, so without a figure from the ERP nothing is unplaced or overplaced.
 			SELECT s.*, coalesce(p.units, 0) AS placed,
-				greatest(s.lexos_units - coalesce(p.units, 0), 0) AS unplaced,
-				greatest(coalesce(p.units, 0) - s.lexos_units, 0) AS overplaced,
-				coalesce(CASE WHEN $2 THEN s.lexos_units > coalesce(p.units, 0) ELSE s.lexos_units > 0 AND p.sku_id IS NULL END, false)
+				greatest(s.erp_units - coalesce(p.units, 0), 0) AS unplaced,
+				greatest(coalesce(p.units, 0) - s.erp_units, 0) AS overplaced,
+				s.active AND coalesce(CASE WHEN $2 THEN s.erp_units > coalesce(p.units, 0) ELSE s.erp_units > 0 AND p.sku_id IS NULL END, false)
 					AS needs_location
 			FROM skus s LEFT JOIN placed p ON p.sku_id = s.id
 			WHERE s.warehouse_id = $1
 		)
-		SELECT id, code, name, photo_url, barcode, active, lexos_units, needs_location, placed, unplaced, overplaced
+		SELECT id, code, name, photo_url, barcode, active, erp_units, needs_location, placed, unplaced, overplaced
 		FROM figures f WHERE `+condition, append([]any{w.id, w.mode == api.Fixed}, args...)...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (s api.Sku, err error) {
-		err = row.Scan(&s.Id, &s.Code, &s.Name, &s.PhotoUrl, &s.Barcode, &s.Active, &s.LexosUnits, &s.NeedsLocation,
+		err = row.Scan(&s.Id, &s.Code, &s.Name, &s.PhotoUrl, &s.Barcode, &s.Active, &s.ErpUnits, &s.NeedsLocation,
 			&s.PlacedUnits, &s.UnplacedUnits, &s.OverplacedUnits)
 		if w.mode != api.Fixed {
 			s.PlacedUnits, s.UnplacedUnits, s.OverplacedUnits = nil, nil, nil
@@ -73,10 +79,9 @@ func (s *server) ListSkus(w http.ResponseWriter, r *http.Request, params api.Lis
 		writeError(w, r, err)
 		return
 	}
-	// The collation makes "calça" match "CALÇA" whatever the database's own locale is.
 	page, err := readSkuPage(r.Context(), s.db, wh, params.Limit, params.Cursor, `($6::text IS NULL OR EXISTS (
 			SELECT FROM unnest(ARRAY[f.code, f.name, f.barcode]) t
-			WHERE strpos(lower(t COLLATE "pg_c_utf8"), lower($6 COLLATE "pg_c_utf8")) > 0))
+			WHERE strpos(`+plainText("t")+`, `+plainText("$6")+`) > 0))
 		AND CASE $7::text WHEN 'needs_location' THEN f.needs_location WHEN 'overplaced' THEN $2 AND f.overplaced > 0 ELSE true END`,
 		params.Q, params.List)
 	if err != nil {

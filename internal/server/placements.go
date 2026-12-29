@@ -230,6 +230,10 @@ func planMove(mode api.StockMode, from placement, asked *api.QuantityInput) (out
 	var left api.StockQuantity
 	if from.state.Quantity != nil {
 		left, enough = takeQuantity(*from.state.Quantity, quantity)
+		// The same total in another mix, such as 24 loose from 2 boxes of 12, is also everything.
+		if !enough && mode == api.Volatile && quantity.TotalUnits == from.state.Quantity.TotalUnits {
+			left, enough = emptyQuantity(), true
+		}
 	}
 	switch {
 	case enough:

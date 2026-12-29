@@ -21,7 +21,7 @@ const belongsTo = `(l.warehouse_id = c.warehouse_id
 
 // notFoundIn is the condition for SKU f to have stock in the ERP and not be found in the count (FR-41).
 func notFoundIn(countParameter string) string {
-	return `(f.lexos_units > 0 AND NOT EXISTS (
+	return `(f.erp_units > 0 AND NOT EXISTS (
 		SELECT FROM count_entries e WHERE e.count_id = ` + countParameter + ` AND e.sku_id = f.id AND e.listed))`
 }
 
