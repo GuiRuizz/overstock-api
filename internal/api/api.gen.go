@@ -517,9 +517,18 @@ type FinishLocationResult struct {
 	Count    Count            `json:"count"`
 }
 
+// FloorSize The floor goes from 0 to `widthMm` along X, and from 0 to `depthMm` along Y.
+type FloorSize struct {
+	DepthMm int `json:"depthMm"`
+	WidthMm int `json:"widthMm"`
+}
+
 // Layout defines model for Layout.
 type Layout struct {
-	Columns     []Column           `json:"columns"`
+	Columns []Column `json:"columns"`
+
+	// Floor Null until an administrator enters it.
+	Floor       *FloorSize         `json:"floor"`
 	WarehouseId openapi_types.UUID `json:"warehouseId"`
 }
 
@@ -1328,6 +1337,9 @@ type CompleteCountJSONRequestBody = CountComplete
 // FinishCountLocationJSONRequestBody defines body for FinishCountLocation for application/json ContentType.
 type FinishCountLocationJSONRequestBody = FinishLocationRequest
 
+// SetFloorSizeJSONRequestBody defines body for SetFloorSize for application/json ContentType.
+type SetFloorSizeJSONRequestBody = FloorSize
+
 // ReportItemNotFoundJSONRequestBody defines body for ReportItemNotFound for application/json ContentType.
 type ReportItemNotFoundJSONRequestBody = NotFoundReport
 
@@ -1417,6 +1429,9 @@ type ServerInterface interface {
 	// GetLayout Whole warehouse layout
 	// (GET /layout)
 	GetLayout(w http.ResponseWriter, r *http.Request, params GetLayoutParams)
+	// SetFloorSize Set the size of the warehouse floor
+	// (PUT /layout/floor)
+	SetFloorSize(w http.ResponseWriter, r *http.Request)
 	// GetLocation Contents of a location
 	// (GET /locations/{locationId})
 	GetLocation(w http.ResponseWriter, r *http.Request, locationId openapi_types.UUID)
@@ -2189,6 +2204,20 @@ func (siw *ServerInterfaceWrapper) GetLayout(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetLayout(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetFloorSize operation middleware
+func (siw *ServerInterfaceWrapper) SetFloorSize(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetFloorSize(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3499,6 +3528,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/users", wrapper.CreateUser)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/users/{userId}", wrapper.UpdateUser)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/layout", wrapper.GetLayout)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/layout/floor", wrapper.SetFloorSize)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/columns", wrapper.CreateColumn)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/columns/{columnId}", wrapper.DeleteColumn)
 	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/columns/{columnId}", wrapper.UpdateColumn)

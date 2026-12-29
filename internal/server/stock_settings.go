@@ -20,18 +20,23 @@ type warehouse struct {
 	chosenAt     *time.Time
 	timeZone     *time.Location
 	version      int
+	floor        *api.FloorSize
 }
 
 // loadWarehouse reads the warehouse. In a transaction, lock is `FOR SHARE` to change the layout or
 // stock, and `FOR UPDATE` to change the settings.
 func loadWarehouse(ctx context.Context, q querier, id uuid.UUID, lock string) (w warehouse, err error) {
 	var zone string
+	var floorWidth, floorDepth *int
 	err = q.QueryRow(ctx, `
-		SELECT id, stock_mode, count_interval_days, stock_mode_chosen_at, time_zone, version
+		SELECT id, stock_mode, count_interval_days, stock_mode_chosen_at, time_zone, version, floor_width_mm, floor_depth_mm
 		FROM warehouses WHERE id = $1 `+lock, id).
-		Scan(&w.id, &w.mode, &w.intervalDays, &w.chosenAt, &zone, &w.version)
+		Scan(&w.id, &w.mode, &w.intervalDays, &w.chosenAt, &zone, &w.version, &floorWidth, &floorDepth)
 	if err != nil {
 		return w, err
+	}
+	if floorWidth != nil && floorDepth != nil {
+		w.floor = &api.FloorSize{WidthMm: *floorWidth, DepthMm: *floorDepth}
 	}
 	w.timeZone, err = time.LoadLocation(zone)
 	return w, err
