@@ -32,10 +32,6 @@ jobs:
         env:
           BASE: origin/${{ github.base_ref }}
         run: |
-          if ! git cat-file -e "$BASE:docs/openapi.yaml"; then
-            echo "$BASE has no contract yet, so there is nothing to compare."
-            exit 0
-          fi
           git show "$BASE:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
           go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
 
