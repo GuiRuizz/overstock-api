@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Lint
+        run: npx --yes @redocly/cli@2.99.0 lint docs/openapi.yaml
+      - name: Breaking changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          if ! git cat-file -e "$BASE:docs/openapi.yaml"; then
+            echo "$BASE has no contract yet, so there is nothing to compare."
+            exit 0
+          fi
+          git show "$BASE:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
+          go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
+
+  go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Formatting
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Generated code and go.mod are current
+        run: |
+          go generate ./internal/api
+          go mod tidy
+          git diff --exit-code
+      - run: go vet ./...
+      - run: go build ./...
+      - name: Test
+        run: go test -race ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
