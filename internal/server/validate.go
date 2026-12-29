@@ -14,7 +14,11 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
-const maxBodyBytes = 1 << 20
+const (
+	maxBodyBytes = 1 << 20
+	// Anyone can send a sign-in, so its body is held to what the longest valid one needs.
+	maxLoginBytes = 4 << 10
+)
 
 func loadContract() (*openapi3.T, error) {
 	return openapi3.NewLoader().LoadFromData(docs.OpenAPI)
@@ -29,8 +33,12 @@ func validate(contract *openapi3.T, method, path string, next http.HandlerFunc) 
 		MultiError:          true,
 		SkipSettingDefaults: true,
 	}
+	maxBytes := int64(maxBodyBytes)
+	if path == "/auth/login" {
+		maxBytes = maxLoginBytes
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 		pathParams := map[string]string{}
 		for _, p := range route.Operation.Parameters {
 			if p.Value.In == openapi3.ParameterInPath {

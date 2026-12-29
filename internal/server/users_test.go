@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -74,8 +75,12 @@ func addUser(t *testing.T, role api.Role) (u api.User) {
 
 func newUsername() string { return "u-" + uuid.NewString() }
 
+func userLogin(username, password, client string) string {
+	return fmt.Sprintf(`{"username":%q,"password":%q,"client":%q}`, username, password, client)
+}
+
 func login(username, password, client string) *httptest.ResponseRecorder {
-	return call("POST", "/auth/login", "", fmt.Sprintf(`{"username":%q,"password":%q,"client":%q}`, username, password, client))
+	return call("POST", "/auth/login", "", userLogin(username, password, client))
 }
 
 func signIn(t *testing.T, username string) string {
@@ -152,7 +157,7 @@ func TestSignInRefused(t *testing.T) {
 	wantProblem(t, login(user.Username, testPassword, "tv"), 400, "validation_failed")
 	wantProblem(t, call("POST", "/auth/login", "", "{"), 400, "validation_failed")
 	wantProblem(t, login("a\x00b", testPassword, "app"), 400, "validation_failed")
-	wantProblem(t, call("POST", "/auth/login", "", `{"username":"`+strings.Repeat("a", maxBodyBytes)+`"}`), 413, "request_too_large")
+	wantProblem(t, call("POST", "/auth/login", "", `{"username":"`+strings.Repeat("a", maxLoginBytes)+`"}`), 413, "request_too_large")
 }
 
 func TestSignInAttemptsAreLimited(t *testing.T) {
@@ -207,29 +212,69 @@ func TestSessionExpiresWithoutUse(t *testing.T) {
 	}
 }
 
-// A sign-in that already checked the old password must not get a session after the change.
-func TestPasswordChangeDuringSignIn(t *testing.T) {
-	user := addUser(t, api.Staff)
-	tx, err := testDB.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	if _, err := tx.Exec(t.Context(), "UPDATE users SET password_hash = 'changed' WHERE id = $1", user.Id); err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() { result <- login(user.Username, testPassword, "app") }()
-	for deadline := time.Now().Add(10 * time.Second); count(t, "SELECT count(*) FROM pg_locks WHERE NOT granted") == 0; {
+// waitForBlocked returns once n requests wait for a row lock that another transaction holds.
+func waitForBlocked(t *testing.T, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); count(t, "SELECT count(*) FROM pg_locks WHERE NOT granted") < n; {
 		if time.Now().After(deadline) {
-			t.Fatal("the sign-in did not wait for the password change")
+			t.Fatalf("fewer than %d requests are waiting", n)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+}
+
+// A sign-in that already checked the old password or account must not get a session after the change.
+func TestUserChangedDuringSignIn(t *testing.T) {
+	for _, change := range []string{"password_hash = 'changed'", "active = false"} {
+		t.Run(change, func(t *testing.T) {
+			user := addUser(t, api.Staff)
+			tx, err := testDB.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), "UPDATE users SET "+change+" WHERE id = $1", user.Id); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan *httptest.ResponseRecorder, 1)
+			go func() { result <- login(user.Username, testPassword, "app") }()
+			waitForBlocked(t, 1)
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			wantProblem(t, <-result, 401, "unauthenticated")
+			if n := count(t, "SELECT count(*) FROM sessions WHERE user_id = $1", user.Id); n != 0 {
+				t.Errorf("%d sessions", n)
+			}
+		})
 	}
-	wantProblem(t, <-result, 401, "unauthenticated")
+}
+
+func TestHashingSlotsAreLimited(t *testing.T) {
+	for range cap(argonSlots) {
+		argonSlots <- struct{}{}
+	}
+	defer func() {
+		for range cap(argonSlots) {
+			<-argonSlots
+		}
+	}()
+
+	username := newUsername()
+	start := time.Now()
+	wantProblem(t, login(username, testPassword, "app"), 503, "server_busy")
+	if waited := time.Since(start); waited < argonWait || waited > argonWait+time.Second {
+		t.Errorf("answered after %s, want about %s", waited, argonWait)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start = time.Now()
+	r := newRequest("POST", basePath+"/auth/login", "", userLogin(username, testPassword, "app"))
+	serveTest(testAPI, r.WithContext(ctx))
+	if waited := time.Since(start); waited > argonWait/2 {
+		t.Errorf("a cancelled request waited %s", waited)
+	}
 }
 
 func createUser(token, key, body string) *httptest.ResponseRecorder {
@@ -398,11 +443,23 @@ func TestLastAdministratorStays(t *testing.T) {
 	a, b := addUser(t, api.Admin), addUser(t, api.Admin)
 	tokenA, tokenB := signIn(t, a.Username), signIn(t, b.Username)
 
-	// Each removes the other at the same moment. One must stay.
+	// Each removes the other. The lock holds both back until both have started. One must stay.
+	tx, err := testDB.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), "SELECT FROM users WHERE id IN ($1, $2) ORDER BY id FOR UPDATE", a.Id, b.Id); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	var byA, byB *httptest.ResponseRecorder
 	wg.Go(func() { byA = updateUser(tokenA, b.Id, `{"version":1,"role":"staff"}`) })
 	wg.Go(func() { byB = updateUser(tokenB, a.Id, `{"version":1,"active":false}`) })
+	waitForBlocked(t, 2)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	wg.Wait()
 	if (byA.Code == 200) == (byB.Code == 200) {
 		t.Errorf("got %d and %d, want exactly one 200", byA.Code, byB.Code)

@@ -62,9 +62,15 @@ func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.C
 		writeError(w, r, err)
 		return
 	}
+	release, err := takeArgonSlot(r.Context())
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
 	// The request holds a password, so its hash must be as hard to guess from as the password's own.
 	requestHash := argon(append([]byte("createUser"), request...), params.IdempotencyKey[:], argonTime, argonMemory)
 	passwordHash := hashPassword(body.Password)
+	release()
 
 	s.idempotent(w, r, params.IdempotencyKey, requestHash, http.StatusCreated, func(ctx context.Context, tx pgx.Tx) (any, error) {
 		user, err := insertUser(ctx, tx, body, passwordHash)
@@ -92,7 +98,13 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	}
 	var passwordHash *string
 	if body.Password != nil {
+		release, err := takeArgonSlot(r.Context())
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
 		hash := hashPassword(*body.Password)
+		release()
 		passwordHash = &hash
 	}
 

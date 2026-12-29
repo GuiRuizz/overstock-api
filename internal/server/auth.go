@@ -87,40 +87,52 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 	return current, err
 }
 
+// checkPassword returns the stored hash if the user is active and the password is right.
+func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, username, password string) (string, error) {
+	// The slot comes first, so attempts are recorded, and kept in memory, no faster than hashes run.
+	release, err := takeArgonSlot(r.Context())
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if wait := s.attempts.add(username, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		return "", problemError{Status: http.StatusTooManyRequests, Code: "rate_limited"}
+	}
+
+	var passwordHash string
+	err = s.db.QueryRow(r.Context(), "SELECT password_hash FROM users WHERE username = $1 AND active", username).
+		Scan(&passwordHash)
+	known := !errors.Is(err, pgx.ErrNoRows)
+	if known && err != nil {
+		return "", err
+	}
+	if !known {
+		// Take as long as for a real user, so the time does not tell which usernames exist.
+		passwordHash = s.dummyHash
+	}
+	correct, err := verifyPassword(passwordHash, password)
+	if err != nil {
+		return "", err
+	}
+	if !known || !correct {
+		return "", errUnauthenticated
+	}
+	s.attempts.clear(username)
+	return passwordHash, nil
+}
+
 func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 	var body api.LoginRequest
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if wait := s.attempts.add(body.Username, time.Now()); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		writeProblem(w, r, api.Problem{Status: http.StatusTooManyRequests, Code: "rate_limited"})
-		return
-	}
-
-	var passwordHash string
-	err := s.db.QueryRow(r.Context(), "SELECT password_hash FROM users WHERE username = $1 AND active", body.Username).
-		Scan(&passwordHash)
-	known := !errors.Is(err, pgx.ErrNoRows)
-	if known && err != nil {
-		writeError(w, r, err)
-		return
-	}
-	if !known {
-		// Take as long as for a real user, so the time does not tell which usernames exist.
-		passwordHash = s.dummyHash
-	}
-	correct, err := verifyPassword(passwordHash, body.Password)
+	passwordHash, err := s.checkPassword(w, r, body.Username, body.Password)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	if !known || !correct {
-		writeError(w, r, errUnauthenticated)
-		return
-	}
-	s.attempts.clear(body.Username)
 
 	idle := webIdle
 	if body.Client == api.App {
