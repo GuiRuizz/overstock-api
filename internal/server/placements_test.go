@@ -466,8 +466,8 @@ func TestSkus(t *testing.T) {
 	admin := adminToken(t)
 	at := newColumn(t, admin, "A01", 1).Levels[0].Id
 	add := func(code, name string, barcode *string, units *int) uuid.UUID {
-		return insert(t, `INSERT INTO skus (warehouse_id, code, name, barcode, lexos_units)
-			SELECT id, $1, $2, $3, $4 FROM warehouses`, code, name, barcode, units)
+		return insert(t, `INSERT INTO skus (warehouse_id, lexos_id, code, name, barcode, lexos_units)
+			SELECT id, gen_random_uuid(), $1, $2, $3, $4 FROM warehouses`, code, name, barcode, units)
 	}
 	barcode, fifty, twenty, zero := "7891234567895", 50, 20, 0
 	short := add("SKU001", "Calça Azul 100%", &barcode, &fifty)

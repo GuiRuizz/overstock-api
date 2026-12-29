@@ -75,6 +75,10 @@ var allowedRoles = map[string][]api.Role{
 
 // built lists the operations that work. All the others answer 501.
 var built = map[string]bool{
+	"GET /sync/status":                              true,
+	"GET /integrations/lexos":                       true,
+	"POST /integrations/lexos/sync-runs":            true,
+	"GET /integrations/lexos/sync-runs/{syncRunId}": true,
 	"GET /skus":         true,
 	"GET /skus/{skuId}": true,
 	"POST /placements":  true,
@@ -101,19 +105,21 @@ type server struct {
 	// Nil. It only provides the methods of operations that are not built, which are never called.
 	api.ServerInterface
 	db        *pgxpool.Pool
+	syncer    *Syncer
 	meta      api.Meta
 	attempts  attempts
 	dummyHash string
 }
 
 // New returns the handler of the whole API.
-func New(db *pgxpool.Pool, minimumAppVersion string) (http.Handler, error) {
+func New(db *pgxpool.Pool, syncer *Syncer, minimumAppVersion string) (http.Handler, error) {
 	contract, err := loadContract()
 	if err != nil {
 		return nil, fmt.Errorf("read the contract: %w", err)
 	}
 	s := &server{
 		db:        db,
+		syncer:    syncer,
 		meta:      api.Meta{ContractVersion: contract.Info.Version, MinimumAppVersion: minimumAppVersion},
 		attempts:  attempts{byID: map[string]attemptCount{}},
 		dummyHash: hashPassword(rand.Text()),

@@ -1,0 +1,31 @@
+{
+  "unavailable": false,
+  "products": [
+    {"lexosId": "fake-1", "sku": "SKU001", "name": "Calça jeans azul 42", "barcode": "7890000000017", "photoUrl": null, "active": true},
+    {"lexosId": "fake-2", "sku": "SKU002", "name": "Camisa branca M", "barcode": "7890000000024", "photoUrl": null, "active": true},
+    {"lexosId": "fake-3", "sku": "SKU003", "name": "Tênis preto 41", "barcode": "7890000000031", "photoUrl": null, "active": true},
+    {"lexosId": "fake-4", "sku": "SKU004", "name": "Meia cano curto", "barcode": null, "photoUrl": null, "active": true},
+    {"lexosId": "fake-5", "sku": "SKU005", "name": "Boné verde", "barcode": null, "photoUrl": null, "active": true},
+    {"lexosId": "fake-6", "sku": "SKU006", "name": "Jaqueta corta-vento G", "barcode": "7890000000062", "photoUrl": null, "active": true},
+    {"lexosId": "fake-7", "sku": "SKU007", "name": "Cinto de couro marrom", "barcode": null, "photoUrl": null, "active": true},
+    {"lexosId": "fake-8", "sku": "SKU008", "name": "Mochila 20 L", "barcode": "7890000000086", "photoUrl": null, "active": true},
+    {"lexosId": "fake-9", "sku": "SKU009", "name": "Camiseta preta P", "barcode": "7890000000093", "photoUrl": null, "active": true},
+    {"lexosId": "fake-10", "sku": "SKU010", "name": "Camiseta preta M", "barcode": "7890000000109", "photoUrl": null, "active": true},
+    {"lexosId": "fake-11", "sku": "SKU011", "name": "Bermuda cinza 40", "barcode": null, "photoUrl": null, "active": true},
+    {"lexosId": "fake-12", "sku": "SKU012", "name": "Sandália azul 38", "barcode": "7890000000123", "photoUrl": null, "active": false}
+  ],
+  "stock": [
+    {"lexosId": "fake-1", "units": 50},
+    {"lexosId": "fake-2", "units": 20},
+    {"lexosId": "fake-3", "units": 12},
+    {"lexosId": "fake-4", "units": 144},
+    {"lexosId": "fake-5", "units": 35},
+    {"lexosId": "fake-6", "units": 8},
+    {"lexosId": "fake-7", "units": 27},
+    {"lexosId": "fake-8", "units": 15},
+    {"lexosId": "fake-9", "units": 60},
+    {"lexosId": "fake-10", "units": 75},
+    {"lexosId": "fake-11", "units": 0},
+    {"lexosId": "fake-12", "units": 3}
+  ]
+}

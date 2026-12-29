@@ -73,6 +73,12 @@ go generate ./internal/api
 npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 ```
 
+## Products and stock figures
+
+They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no Lexos adapter yet, so a fake reads them from the file in `ERP_FAKE_FILE`. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. The fake is made up and says nothing about how Lexos works.
+
+A product that disappears from the source stays as it is. Only its `active` state marks it as inactive.
+
 ## Sign-in
 
 - The app sends `Authorization: Bearer <token>`. The web uses the `__Host-overstock_session` cookie, which browsers accept only over HTTPS or on `localhost`.
@@ -100,6 +106,7 @@ A new operation needs an entry in `allowedRoles` and, once it works, in `built`,
 | `cmd/dev-postgres` | PostgreSQL for development |
 | `docs` | The contract |
 | `internal/api` | Code generated from the contract. Do not edit |
+| `internal/erp` | The interface to the ERP, and the fake |
 | `internal/server` | HTTP handlers and rules |
 | `internal/devdb` | PostgreSQL for development and tests |
 | `migrations` | Database schema, as goose SQL files |

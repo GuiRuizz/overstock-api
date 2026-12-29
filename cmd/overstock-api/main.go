@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/term"
 
+	"github.com/GuiRuizz/overstock-api/internal/erp"
 	"github.com/GuiRuizz/overstock-api/internal/server"
 	"github.com/GuiRuizz/overstock-api/migrations"
 )
@@ -157,7 +158,16 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
-	handler, err := server.New(db, envOr("MINIMUM_APP_VERSION", "1.0.0"))
+	interval, err := time.ParseDuration(envOr("SYNC_INTERVAL", "5m"))
+	if err != nil || interval <= 0 {
+		return errors.New("SYNC_INTERVAL must be a duration above zero, such as 5m")
+	}
+	var source erp.Source
+	if path := os.Getenv("ERP_FAKE_FILE"); path != "" {
+		source = &erp.Fake{Path: path}
+	}
+	syncer := server.NewSyncer(db, source, interval)
+	handler, err := server.New(db, syncer, envOr("MINIMUM_APP_VERSION", "1.0.0"))
 	if err != nil {
 		return err
 	}
@@ -171,6 +181,7 @@ func serve(ctx context.Context) error {
 	}
 
 	go cleanUpHourly(ctx, db)
+	go syncer.Run(ctx)
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	slog.Info("listening", "address", srv.Addr)
