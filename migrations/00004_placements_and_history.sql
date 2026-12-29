@@ -3,7 +3,7 @@ ALTER TABLE skus
     ADD barcode text,
     ADD active boolean NOT NULL DEFAULT true,
     -- Null until the stock figure is imported.
-    ADD lexos_units bigint;
+    ADD erp_units bigint;
 GRANT INSERT ON placements TO overstock_api;
 GRANT INSERT, DELETE ON placement_boxes TO overstock_api;
 
@@ -75,4 +75,4 @@ DROP TRIGGER placement_boxes_total ON placement_boxes;
 DROP FUNCTION check_placement_total;
 REVOKE INSERT ON placements FROM overstock_api;
 REVOKE INSERT, DELETE ON placement_boxes FROM overstock_api;
-ALTER TABLE skus DROP barcode, DROP active, DROP lexos_units;
+ALTER TABLE skus DROP barcode, DROP active, DROP erp_units;

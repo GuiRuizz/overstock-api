@@ -165,6 +165,7 @@ func serve(ctx context.Context) error {
 	var source erp.Source
 	if path := os.Getenv("ERP_FAKE_FILE"); path != "" {
 		source = &erp.Fake{Path: path}
+		slog.Warn("the fake ERP is active: products and stock are made up", "file", path)
 	}
 	syncer := server.NewSyncer(db, source, interval)
 	handler, err := server.New(db, syncer, envOr("MINIMUM_APP_VERSION", "1.0.0"))

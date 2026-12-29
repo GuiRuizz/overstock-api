@@ -59,12 +59,12 @@ func (s syncTest) call(method, path, key string) *httptest.ResponseRecorder {
 // sync asks for a sync, does it, and returns the finished run.
 func (s syncTest) sync() api.SyncRun {
 	s.t.Helper()
-	run := decode[api.SyncRun](s.t, s.call("POST", "/integrations/lexos/sync-runs", uuid.NewString()), 202)
+	run := decode[api.SyncRun](s.t, s.call("POST", "/integrations/erp/sync-runs", uuid.NewString()), 202)
 	if run.Status != api.Running || run.FinishedAt != nil {
 		s.t.Errorf("started run = %+v", run)
 	}
 	s.syncer.runOpen(s.t.Context())
-	run = decode[api.SyncRun](s.t, s.call("GET", "/integrations/lexos/sync-runs/"+run.Id.String(), ""), 200)
+	run = decode[api.SyncRun](s.t, s.call("GET", "/integrations/erp/sync-runs/"+run.Id.String(), ""), 200)
 	if run.FinishedAt == nil {
 		s.t.Errorf("finished run = %+v", run)
 	}
@@ -78,9 +78,9 @@ func (s syncTest) wantRun(what string, run api.SyncRun, created, updated int) {
 	}
 }
 
-func (s syncTest) connection() api.LexosConnection {
+func (s syncTest) connection() api.ErpConnection {
 	s.t.Helper()
-	return decode[api.LexosConnection](s.t, s.call("GET", "/integrations/lexos", ""), 200)
+	return decode[api.ErpConnection](s.t, s.call("GET", "/integrations/erp", ""), 200)
 }
 
 func (s syncTest) status() api.SyncStatus {
@@ -101,10 +101,10 @@ func skuRows(t *testing.T) string {
 
 const twoProducts = `{
 	"products": [
-		{"lexosId": "1", "sku": "SKU001", "name": "Calça", "barcode": "789", "photoUrl": "https://example.invalid/1.jpg", "active": true},
-		{"lexosId": "2", "sku": "SKU002", "name": "Camisa", "active": true}
+		{"erpId": "1", "sku": "SKU001", "name": "Calça", "barcode": "789", "photoUrl": "https://example.invalid/1.jpg", "active": true},
+		{"erpId": "2", "sku": "SKU002", "name": "Camisa", "active": true}
 	],
-	"stock": [{"lexosId": "1", "units": 50}, {"lexosId": "2", "units": 20}, {"lexosId": "unknown", "units": 9}]
+	"stock": [{"erpId": "1", "units": 50}, {"erpId": "2", "units": 20}, {"erpId": "unknown", "units": 9}]
 }`
 
 func TestImport(t *testing.T) {
@@ -116,7 +116,7 @@ func TestImport(t *testing.T) {
 	s.write(twoProducts)
 	s.wantRun("first", s.sync(), 4, 0)
 	sku := decode[api.SkuPage](t, s.call("GET", "/skus?q=SKU001", ""), 200).Items[0]
-	if sku.Name != "Calça" || *sku.Barcode != "789" || *sku.PhotoUrl != "https://example.invalid/1.jpg" || !sku.Active || *sku.LexosUnits != 50 {
+	if sku.Name != "Calça" || *sku.Barcode != "789" || *sku.PhotoUrl != "https://example.invalid/1.jpg" || !sku.Active || *sku.ErpUnits != 50 {
 		t.Errorf("SKU001 = %+v", sku)
 	}
 	if status := s.status(); status.Stale || status.LastSuccessfulSyncAt == nil {
@@ -134,12 +134,12 @@ func TestImport(t *testing.T) {
 	place(t, s.admin, sku.Id, newColumn(t, s.admin, "A01", 1).Levels[0].Id, quantity("", 50))
 	// SKU001 gets a new code and loses its barcode, and its stock falls. SKU002 is gone. SKU003 is new, without stock.
 	s.write(`{"products": [
-		{"lexosId": "1", "sku": "SKU001-B", "name": "Calça", "photoUrl": "https://example.invalid/1.jpg", "active": false},
-		{"lexosId": "3", "sku": "SKU003", "name": "Tênis", "active": true}
-	], "stock": [{"lexosId": "1", "units": 30}]}`)
+		{"erpId": "1", "sku": "SKU001-B", "name": "Calça", "photoUrl": "https://example.invalid/1.jpg", "active": false},
+		{"erpId": "3", "sku": "SKU003", "name": "Tênis", "active": true}
+	], "stock": [{"erpId": "1", "units": 30}]}`)
 	s.wantRun("changed", s.sync(), 1, 2)
 	detail := decode[api.SkuDetail](t, s.call("GET", "/skus/"+sku.Id.String(), ""), 200)
-	if d := detail.Sku; d.Code != "SKU001-B" || d.Barcode != nil || d.Active || *d.LexosUnits != 30 || *d.OverplacedUnits != 20 {
+	if d := detail.Sku; d.Code != "SKU001-B" || d.Barcode != nil || d.Active || *d.ErpUnits != 30 || *d.OverplacedUnits != 20 {
 		t.Errorf("changed SKU = %+v", d)
 	}
 	wantQuantity(t, detail.Placements[0], "+50 =50")
@@ -159,13 +159,13 @@ func TestFailedSyncs(t *testing.T) {
 	before := skuRows(t)
 	succeeded := s.status().LastSuccessfulSyncAt
 
-	valid := `{"lexosId": "7", "sku": "SKU007", "name": "Cinto", "active": true}`
+	valid := `{"erpId": "7", "sku": "SKU007", "name": "Cinto", "active": true}`
 	for name, test := range map[string]struct{ content, code string }{
 		"outage":            {`{"unavailable": true}`, "source_unavailable"},
 		"not JSON":          {`{`, "invalid_data"},
-		"no name":           {`{"products": [` + valid + `, {"lexosId": "8", "sku": "SKU008"}]}`, "invalid_data"},
+		"no name":           {`{"products": [` + valid + `, {"erpId": "8", "sku": "SKU008"}]}`, "invalid_data"},
 		"repeated product":  {`{"products": [` + valid + `,` + valid + `]}`, "invalid_data"},
-		"repeated figure":   {`{"stock": [{"lexosId": "1", "units": 1}, {"lexosId": "1", "units": 2}]}`, "invalid_data"},
+		"repeated figure":   {`{"stock": [{"erpId": "1", "units": 1}, {"erpId": "1", "units": 2}]}`, "invalid_data"},
 		"refused by the DB": {`{"products": [` + strings.Replace(valid, "Cinto", `Cin\u0000to`, 1) + `]}`, "internal"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -182,7 +182,7 @@ func TestFailedSyncs(t *testing.T) {
 	if status := s.status(); !status.Stale || !status.LastSuccessfulSyncAt.Equal(*succeeded) {
 		t.Errorf("after several failures: %+v", status)
 	}
-	if c := s.connection(); c.State != api.Connected || !c.Fake || c.LastError == nil || c.RunningSyncId != nil {
+	if c := s.connection(); c.State != api.Connected || c.Provider == nil || *c.Provider != "fake" || c.LastError == nil || c.RunningSyncId != nil {
 		t.Errorf("connection = %+v", c)
 	}
 
@@ -192,6 +192,18 @@ func TestFailedSyncs(t *testing.T) {
 	s.sync()
 	if s.status().Stale {
 		t.Error("one failure already makes the data stale")
+	}
+
+	// The last run succeeded, but nothing has run since. The interval in these tests is an hour.
+	s.write(twoProducts)
+	s.sync()
+	for age, stale := range map[string]bool{"2 hours 59 minutes": false, "3 hours 1 minute": true} {
+		if _, err := ownerDB.Exec(t.Context(), "UPDATE sync_runs SET finished_at = now() - $1::interval", age); err != nil {
+			t.Fatal(err)
+		}
+		if s.status().Stale != stale {
+			t.Errorf("a success %s ago: stale = %v", age, !stale)
+		}
 	}
 }
 
@@ -203,9 +215,9 @@ func (b brokenSource) Stock(context.Context) ([]erp.Stock, error)      { return 
 func TestConnectionThatNeedsAnAdministrator(t *testing.T) {
 	s := newSyncTest(t, brokenSource{fmt.Errorf("%w: internal detail", erp.ErrNeedsAdministrator)})
 	s.sync()
-	w := s.call("GET", "/integrations/lexos", "")
-	c := decode[api.LexosConnection](t, w, 200)
-	if c.State != api.ActionRequired || c.Fake || c.LastError == nil || c.LastError.Code != "needs_administrator" {
+	w := s.call("GET", "/integrations/erp", "")
+	c := decode[api.ErpConnection](t, w, 200)
+	if c.State != api.ActionRequired || c.Provider != nil || c.LastError == nil || c.LastError.Code != "needs_administrator" {
 		t.Errorf("connection = %+v", c)
 	}
 	if strings.Contains(w.Body.String(), "internal detail") {
@@ -216,21 +228,21 @@ func TestConnectionThatNeedsAnAdministrator(t *testing.T) {
 func TestSyncWithoutAConnection(t *testing.T) {
 	resetWarehouse(t)
 	admin := adminToken(t)
-	wantProblem(t, post(admin, "/integrations/lexos/sync-runs", uuid.NewString(), ""), 409, "not_connected")
-	c := decode[api.LexosConnection](t, call("GET", "/integrations/lexos", admin, ""), 200)
-	if c.State != api.NotConnected || c.Fake || c.LastError != nil {
+	wantProblem(t, post(admin, "/integrations/erp/sync-runs", uuid.NewString(), ""), 409, "not_connected")
+	c := decode[api.ErpConnection](t, call("GET", "/integrations/erp", admin, ""), 200)
+	if c.State != api.NotConnected || c.Provider != nil || c.LastError != nil {
 		t.Errorf("connection = %+v", c)
 	}
-	wantProblem(t, call("GET", "/integrations/lexos/sync-runs/"+uuid.NewString(), admin, ""), 404, "not_found")
+	wantProblem(t, call("GET", "/integrations/erp/sync-runs/"+uuid.NewString(), admin, ""), 404, "not_found")
 }
 
 func TestOneSyncAtATime(t *testing.T) {
 	s := newSyncTest(t, nil)
 	s.write(twoProducts)
 	key := uuid.NewString()
-	first := s.call("POST", "/integrations/lexos/sync-runs", key)
+	first := s.call("POST", "/integrations/erp/sync-runs", key)
 	run := decode[api.SyncRun](t, first, 202)
-	if other := decode[api.SyncRun](t, s.call("POST", "/integrations/lexos/sync-runs", uuid.NewString()), 202); other.Id != run.Id {
+	if other := decode[api.SyncRun](t, s.call("POST", "/integrations/erp/sync-runs", uuid.NewString()), 202); other.Id != run.Id {
 		t.Error("a second run started")
 	}
 	if c := s.connection(); c.RunningSyncId == nil || *c.RunningSyncId != run.Id {
@@ -238,7 +250,7 @@ func TestOneSyncAtATime(t *testing.T) {
 	}
 	s.syncer.runOpen(t.Context())
 	// A retry returns the first answer and starts nothing.
-	if again := s.call("POST", "/integrations/lexos/sync-runs", key); again.Body.String() != first.Body.String() {
+	if again := s.call("POST", "/integrations/erp/sync-runs", key); again.Body.String() != first.Body.String() {
 		t.Errorf("retry = %s, first %s", again.Body, first.Body)
 	}
 	if n := count(t, "SELECT count(*) FROM sync_runs"); n != 1 {
@@ -266,7 +278,7 @@ func TestSyncerRunsAtTheStartOnScheduleAndOnDemand(t *testing.T) {
 	}
 	waitFor("interrupted run", "SELECT count(*) FROM sync_runs WHERE error_code = 'interrupted'")
 	waitFor("first run", "SELECT count(*) FROM sync_runs WHERE status = 'succeeded'")
-	run := decode[api.SyncRun](t, s.call("POST", "/integrations/lexos/sync-runs", uuid.NewString()), 202)
+	run := decode[api.SyncRun](t, s.call("POST", "/integrations/erp/sync-runs", uuid.NewString()), 202)
 	waitFor("run on demand", "SELECT count(*) FROM sync_runs WHERE id = $1 AND status = 'succeeded'", run.Id)
 	waitFor("scheduled runs", "SELECT count(*) / 4 FROM sync_runs WHERE status = 'succeeded'")
 }
