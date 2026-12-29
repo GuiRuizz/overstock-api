@@ -317,19 +317,10 @@ func (s *server) CorrectPlacement(w http.ResponseWriter, r *http.Request, placem
 
 func (s *server) ListStockMovements(w http.ResponseWriter, r *http.Request, params api.ListStockMovementsParams) {
 	limit := pageLimit(params.Limit)
-	cursor, err := decodeCursor(params.Cursor)
+	before, err := decodeIDCursor(params.Cursor)
 	if err != nil {
 		writeError(w, r, err)
 		return
-	}
-	var before *uuid.UUID
-	if cursor != "" {
-		id, err := uuid.Parse(cursor)
-		if err != nil {
-			writeError(w, r, errInvalidCursor)
-			return
-		}
-		before = &id
 	}
 	rows, _ := s.db.Query(r.Context(), `
 		SELECT m.id, m.occurred_at, m.user_id, u.display_name, m.sku_id, s.code, m.location_id, m.location_code,

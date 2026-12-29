@@ -75,10 +75,19 @@ var allowedRoles = map[string][]api.Role{
 
 // built lists the operations that work. All the others answer 501.
 var built = map[string]bool{
-	"GET /sync/status":                            true,
-	"GET /integrations/erp":                       true,
-	"POST /integrations/erp/sync-runs":            true,
-	"GET /integrations/erp/sync-runs/{syncRunId}": true,
+	"GET /counts":                     true,
+	"POST /counts":                    true,
+	"GET /counts/{countId}":           true,
+	"GET /counts/{countId}/locations": true,
+	"POST /counts/{countId}/locations/{locationId}/finish": true,
+	"GET /counts/{countId}/not-found-skus":                 true,
+	"POST /counts/{countId}/complete":                      true,
+	"POST /counts/{countId}/cancel":                        true,
+	"GET /counts/{countId}/result":                         true,
+	"GET /sync/status":                                     true,
+	"GET /integrations/erp":                                true,
+	"POST /integrations/erp/sync-runs":                     true,
+	"GET /integrations/erp/sync-runs/{syncRunId}":          true,
 	"GET /skus":         true,
 	"GET /skus/{skuId}": true,
 	"POST /placements":  true,

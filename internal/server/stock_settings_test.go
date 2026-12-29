@@ -26,7 +26,7 @@ func resetWarehouse(t *testing.T) {
 	t.Helper()
 	_, err := ownerDB.Exec(t.Context(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
-		TRUNCATE stock_movements, sync_runs, orders, count_locations, counts, placement_boxes, placements, skus, locations, columns;
+		TRUNCATE stock_movements, sync_runs, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
 		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1`)
 	if err != nil {
