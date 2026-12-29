@@ -1,0 +1,158 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/GuiRuizz/overstock-api/docs"
+	"github.com/GuiRuizz/overstock-api/internal/api"
+	"github.com/GuiRuizz/overstock-api/internal/devdb"
+	"github.com/GuiRuizz/overstock-api/migrations"
+)
+
+var (
+	testDB  *pgxpool.Pool
+	testAPI http.Handler
+)
+
+func TestMain(m *testing.M) {
+	code, err := runTests(m)
+	if err != nil {
+		log.Fatal(err)
+	}
+	os.Exit(code)
+}
+
+func runTests(m *testing.M) (code int, err error) {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "overstock-test-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(dir)
+	stop, err := devdb.Start(ctx, dir)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if stopErr := stop(); err == nil {
+			err = stopErr
+		}
+	}()
+	if _, err := migrations.Up(ctx, devdb.OwnerURL); err != nil {
+		return 0, err
+	}
+	if testDB, err = pgxpool.New(ctx, devdb.APIURL); err != nil {
+		return 0, err
+	}
+	defer testDB.Close()
+	if testAPI, err = New(testDB, "1.2.3"); err != nil {
+		return 0, err
+	}
+	return m.Run(), nil
+}
+
+func serveTest(handler http.Handler, r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func wantProblem(t *testing.T, w *httptest.ResponseRecorder, status int, code string) api.Problem {
+	t.Helper()
+	var p api.Problem
+	if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+		t.Fatalf("status %d, body is not a problem: %q", w.Code, w.Body)
+	}
+	if w.Code != status || p.Status != status || p.Code != code {
+		t.Fatalf("got status %d, body %s; want %d %s", w.Code, w.Body, status, code)
+	}
+	if got := w.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if p.RequestId == "" || p.RequestId != w.Header().Get("X-Request-Id") || p.Type == "" || p.Title == "" {
+		t.Errorf("incomplete problem: %+v", p)
+	}
+	return p
+}
+
+func loadContract(t *testing.T) *openapi3.T {
+	t.Helper()
+	contract, err := openapi3.NewLoader().LoadFromData(docs.OpenAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contract
+}
+
+func TestMeta(t *testing.T) {
+	w := serveTest(testAPI, httptest.NewRequest("GET", "/api/v1/meta", nil))
+	want := fmt.Sprintf(`{"contractVersion":%q,"minimumAppVersion":"1.2.3"}`, loadContract(t).Info.Version)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("got %d %s, want %s", w.Code, w.Body, want)
+	}
+}
+
+func TestHealthAndReadiness(t *testing.T) {
+	closed, err := pgxpool.New(t.Context(), devdb.APIURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	withoutDB, err := New(closed, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"/healthz", "/readyz"} {
+		if w := serveTest(testAPI, httptest.NewRequest("GET", path, nil)); w.Code != http.StatusNoContent {
+			t.Errorf("%s = %d", path, w.Code)
+		}
+	}
+	if w := serveTest(withoutDB, httptest.NewRequest("GET", "/healthz", nil)); w.Code != http.StatusNoContent {
+		t.Errorf("/healthz without database = %d", w.Code)
+	}
+	wantProblem(t, serveTest(withoutDB, httptest.NewRequest("GET", "/readyz", nil)), 503, "not_ready")
+}
+
+func TestUnknownPath(t *testing.T) {
+	wantProblem(t, serveTest(testAPI, httptest.NewRequest("GET", "/api/v1/nothing", nil)), 404, "not_found")
+}
+
+func TestOperationsNotBuiltAnswer501(t *testing.T) {
+	for path, item := range loadContract(t).Paths.Map() {
+		for method := range item.Operations() {
+			if built[method+" "+path] {
+				continue
+			}
+			t.Run(method+" "+path, func(t *testing.T) {
+				wantProblem(t, serveTest(testAPI, httptest.NewRequest(method, basePath+path, nil)), 501, "not_implemented")
+			})
+		}
+	}
+}
+
+func TestPanicAnswers500WithoutTheCause(t *testing.T) {
+	h := logRequests(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("secret cause") }))
+	w := serveTest(h, httptest.NewRequest("GET", "/", nil))
+	wantProblem(t, w, 500, "internal")
+	if strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("the cause reached the client: %s", w.Body)
+	}
+}
+
+func TestAPIUserCannotChangeTheSchema(t *testing.T) {
+	if _, err := testDB.Exec(t.Context(), "CREATE TABLE x (id int)"); err == nil {
+		t.Fatal("the API's database user created a table")
+	}
+}
