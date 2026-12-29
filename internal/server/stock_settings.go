@@ -167,14 +167,13 @@ func changeToVolatile(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID) err
 
 // changeToFixed checks the conditions of FR-44. The caller holds the warehouse lock alone, so nothing
 // they depend on can change before the commit.
-// shortcut: units picked since the count are not applied, because picks do not exist yet; the pull
-// request that adds volatile picking must apply them here.
+// It also takes the units picked since each location was counted off its quantity.
 func changeToFixed(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID) error {
 	var openCount *uuid.UUID
 	var picking, noStock, fullCount bool
 	err := tx.QueryRow(ctx, `
 		SELECT (SELECT id FROM counts WHERE warehouse_id = $1 AND status = 'open'),
-			EXISTS (SELECT FROM orders WHERE warehouse_id = $1 AND status = 'picking'),
+			EXISTS (SELECT FROM orders o WHERE o.warehouse_id = $1 AND `+beingPicked+`),
 			NOT EXISTS (SELECT FROM placements WHERE warehouse_id = $1 AND present),
 			NOT EXISTS (SELECT FROM placements WHERE warehouse_id = $1 AND present AND total_units IS NULL)
 			AND EXISTS (
@@ -197,6 +196,24 @@ func changeToFixed(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID) error 
 		return conflict("orders_being_picked")
 	case !noStock && !fullCount:
 		return conflict("full_count_required")
+	}
+	rows, _ := tx.Query(ctx, "SELECT id FROM placements WHERE warehouse_id = $1 AND present AND picked_units <> 0", warehouseID)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	picked, err := lockPlacements(ctx, tx, ids...)
+	if err != nil {
+		return err
+	}
+	for _, p := range picked {
+		left := pickFrom(*p.state.Quantity, p.pickedUnits)
+		err := applyChange(ctx, tx, p, stockChange{
+			present: left.TotalUnits > 0, quantity: &left, entered: true, notSeen: true, reason: api.StockMovementReasonModeChanged,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

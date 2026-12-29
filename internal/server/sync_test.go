@@ -211,6 +211,7 @@ type brokenSource struct{ err error }
 
 func (b brokenSource) Products(context.Context) ([]erp.Product, error) { return nil, b.err }
 func (b brokenSource) Stock(context.Context) ([]erp.Stock, error)      { return nil, b.err }
+func (b brokenSource) Orders(context.Context) ([]erp.Order, error)     { return nil, b.err }
 
 func TestConnectionThatNeedsAnAdministrator(t *testing.T) {
 	s := newSyncTest(t, brokenSource{fmt.Errorf("%w: internal detail", erp.ErrNeedsAdministrator)})
@@ -293,7 +294,7 @@ func TestSampleFileIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkImport(products, stock); err != nil || len(products) == 0 || len(stock) == 0 {
+	if err := checkImport(products, stock, nil); err != nil || len(products) == 0 || len(stock) == 0 {
 		t.Errorf("%d products, %d figures, %v", len(products), len(stock), err)
 	}
 }

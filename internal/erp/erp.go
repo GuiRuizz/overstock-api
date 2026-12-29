@@ -13,6 +13,9 @@ type Source interface {
 	Products(ctx context.Context) ([]Product, error)
 	// Stock returns the stock figure of every product that has one.
 	Stock(ctx context.Context) ([]Stock, error)
+	// Orders returns the orders that are ready to pick, and those that were cancelled since. An order
+	// that is left out stays as it is.
+	Orders(ctx context.Context) ([]Order, error)
 }
 
 var (
@@ -33,5 +36,18 @@ type Product struct {
 
 type Stock struct {
 	ErpID string `json:"erpId"`
+	Units int    `json:"units"`
+}
+
+// Order holds nothing about the customer (NFR-7).
+type Order struct {
+	ErpID     string      `json:"erpId"`
+	Number    string      `json:"number"`
+	Cancelled bool        `json:"cancelled"`
+	Lines     []OrderLine `json:"lines"`
+}
+
+type OrderLine struct {
+	SKU   string `json:"sku"`
 	Units int    `json:"units"`
 }

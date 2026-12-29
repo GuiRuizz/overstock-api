@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,12 +50,44 @@ func takeQuantity(from, taken api.StockQuantity) (left api.StockQuantity, enough
 	return left, enough
 }
 
+// pickFrom takes units as a picker would: loose units first, then boxes opened one at a time, smallest
+// size first (FR-17). It never goes below zero. Negative units are put back, as loose units.
+func pickFrom(from api.StockQuantity, units int) api.StockQuantity {
+	left := api.StockQuantity{LooseUnits: from.LooseUnits}
+	for _, box := range from.Boxes {
+		if short := units - left.LooseUnits; short > 0 {
+			opened := min(box.Count, (short+box.UnitsPerBox-1)/box.UnitsPerBox)
+			box.Count -= opened
+			left.LooseUnits += opened * box.UnitsPerBox
+		}
+		left.Boxes = append(left.Boxes, box)
+	}
+	left.LooseUnits = max(left.LooseUnits-units, 0)
+	return addQuantity(left, emptyQuantity(), 1)
+}
+
 // placement is a row that this transaction has locked. A SKU that has left has a quantity of zero.
 type placement struct {
 	id, skuID, locationID uuid.UUID
 	state                 api.StockState
 	reservedUnits         int
-	version               int
+	// pickedUnits were taken since the quantity was recorded, in volatile mode.
+	pickedUnits int
+	lastSeenAt  time.Time
+	version     int
+}
+
+// left is the quantity after the units picked since it was recorded. It is nil when that is unknown,
+// and when it would be nothing although the SKU is still recorded there.
+func (p placement) left() *api.StockQuantity {
+	if p.state.Quantity == nil || p.pickedUnits == 0 {
+		return p.state.Quantity
+	}
+	left := pickFrom(*p.state.Quantity, p.pickedUnits)
+	if left.TotalUnits == 0 {
+		return nil
+	}
+	return &left
 }
 
 // lockLocations locks the locations by ID and checks that they exist. Target must not be removed.
@@ -105,12 +138,12 @@ func lockPlacements(ctx context.Context, tx pgx.Tx, ids ...uuid.UUID) (map[uuid.
 	}
 	// A second statement, because the first would show boxes as they were before it waited for the lock.
 	rows, _ := tx.Query(ctx, `
-		SELECT p.id, p.sku_id, p.location_id, p.present, p.reserved_units, p.version, p.loose_units, p.total_units, `+boxesOfP+`
+		SELECT p.id, p.sku_id, p.location_id, p.present, p.reserved_units, p.picked_units, p.last_seen_at, p.version, p.loose_units, p.total_units, `+boxesOfP+`
 		FROM placements p WHERE p.id = ANY($1)`, ids)
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p placement, err error) {
 		var loose, total *int
 		var boxes []api.BoxCount
-		err = row.Scan(&p.id, &p.skuID, &p.locationID, &p.state.Present, &p.reservedUnits, &p.version, &loose, &total, &boxes)
+		err = row.Scan(&p.id, &p.skuID, &p.locationID, &p.state.Present, &p.reservedUnits, &p.pickedUnits, &p.lastSeenAt, &p.version, &loose, &total, &boxes)
 		p.state.Quantity = quantityFrom(boxes, loose, total)
 		return p, err
 	})
@@ -148,6 +181,9 @@ type stockChange struct {
 	reason        api.StockMovementReason
 	units         *int
 	note          *string
+	orderID       *uuid.UUID
+	// pickedUnits is added to the units taken since the quantity was recorded, unless that starts again.
+	pickedUnits int
 }
 
 // applyChange is the only code that writes a placement and its history. The caller has locked the
@@ -169,10 +205,11 @@ func applyChange(ctx context.Context, tx pgx.Tx, p placement, c stockChange) err
 		UPDATE placements SET present = $2, loose_units = $3, total_units = $4, reserved_units = $5,
 			quantity_recorded_at = CASE WHEN $4::bigint IS NULL THEN NULL WHEN $6 THEN clock_timestamp() ELSE quantity_recorded_at END,
 			last_seen_at = CASE WHEN $7 THEN last_seen_at ELSE clock_timestamp() END,
+			picked_units = CASE WHEN $4::bigint IS NULL OR $6 THEN 0 ELSE picked_units + $9 END,
 			reported_missing_at = CASE WHEN $8 THEN NULL ELSE reported_missing_at END,
 			version = version + CASE WHEN $6 OR $8 THEN 1 ELSE 0 END
 		WHERE id = $1`,
-		p.id, after.Present, loose, total, reserved, changed || c.entered, c.notSeen, c.clearMissing || !c.present)
+		p.id, after.Present, loose, total, reserved, changed || c.entered, c.notSeen, c.clearMissing || !c.present, c.pickedUnits)
 	if err != nil {
 		return err
 	}
@@ -197,10 +234,10 @@ func applyChange(ctx context.Context, tx pgx.Tx, p placement, c stockChange) err
 		return nil
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO stock_movements (warehouse_id, user_id, sku_id, location_id, location_code, before, after, units, reason, note)
-		SELECT l.warehouse_id, $2, $3, l.id, c.code || '-' || l.level, $4, $5, $6, $7, $8
+		INSERT INTO stock_movements (warehouse_id, user_id, sku_id, location_id, location_code, before, after, units, reason, note, order_id)
+		SELECT l.warehouse_id, $2, $3, l.id, c.code || '-' || l.level, $4, $5, $6, $7, $8, $9
 		FROM locations l JOIN columns c ON c.id = l.column_id WHERE l.id = $1`,
-		p.locationID, currentSession(ctx).user.Id, p.skuID, historyState(p.state), historyState(after), c.units, c.reason, c.note)
+		p.locationID, currentSession(ctx).user.Id, p.skuID, historyState(p.state), historyState(after), c.units, c.reason, c.note, c.orderID)
 	return err
 }
 
