@@ -39,45 +39,51 @@ func readSkus(ctx context.Context, q querier, w warehouse, condition string, arg
 	})
 }
 
-func (s *server) ListSkus(w http.ResponseWriter, r *http.Request, params api.ListSkusParams) {
-	limit := pageLimit(params.Limit)
-	cursor, err := decodeCursor(params.Cursor)
+// readSkuPage returns a page of the SKUs that match a condition on f, by code. $1 to $5 are taken, so args start at $6.
+func readSkuPage(ctx context.Context, q querier, w warehouse, limitParam *int, cursorParam *string, condition string, args ...any) (page api.SkuPage, err error) {
+	limit := pageLimit(limitParam)
+	cursor, err := decodeCursor(cursorParam)
 	if err != nil {
-		writeError(w, r, err)
-		return
+		return page, err
 	}
 	// Codes can repeat, so the cursor is the ID and then the code.
 	var afterID uuid.UUID
 	var afterCode string
 	if cursor != "" {
 		if len(cursor) < 36 {
-			writeError(w, r, errInvalidCursor)
-			return
+			return page, errInvalidCursor
 		}
 		if afterID, err = uuid.Parse(cursor[:36]); err != nil {
-			writeError(w, r, errInvalidCursor)
-			return
+			return page, errInvalidCursor
 		}
 		afterCode = cursor[36:]
 	}
+	list, err := readSkus(ctx, q, w, "(f.code, f.id) > ($3, $4) AND "+condition+" ORDER BY f.code, f.id LIMIT $5",
+		append([]any{afterCode, afterID, limit + 1}, args...)...)
+	if err != nil {
+		return page, err
+	}
+	page.Items, page.NextCursor = cutPage(list, limit, func(s api.Sku) string { return s.Id.String() + s.Code })
+	return page, nil
+}
+
+func (s *server) ListSkus(w http.ResponseWriter, r *http.Request, params api.ListSkusParams) {
 	wh, err := loadWarehouse(r.Context(), s.db, currentSession(r.Context()).user.Warehouse.Id, "")
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	// The collation makes "calça" match "CALÇA" whatever the database's own locale is.
-	list, err := readSkus(r.Context(), s.db, wh, `(f.code, f.id) > ($3, $4)
-		AND ($5::text IS NULL OR EXISTS (
+	page, err := readSkuPage(r.Context(), s.db, wh, params.Limit, params.Cursor, `($6::text IS NULL OR EXISTS (
 			SELECT FROM unnest(ARRAY[f.code, f.name, f.barcode]) t
-			WHERE strpos(lower(t COLLATE "pg_c_utf8"), lower($5 COLLATE "pg_c_utf8")) > 0))
-		AND CASE $6::text WHEN 'needs_location' THEN f.needs_location WHEN 'overplaced' THEN $2 AND f.overplaced > 0 ELSE true END
-		ORDER BY f.code, f.id LIMIT $7`, afterCode, afterID, params.Q, params.List, limit+1)
+			WHERE strpos(lower(t COLLATE "pg_c_utf8"), lower($6 COLLATE "pg_c_utf8")) > 0))
+		AND CASE $7::text WHEN 'needs_location' THEN f.needs_location WHEN 'overplaced' THEN $2 AND f.overplaced > 0 ELSE true END`,
+		params.Q, params.List)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	items, next := cutPage(list, limit, func(s api.Sku) string { return s.Id.String() + s.Code })
-	writeJSON(w, http.StatusOK, api.SkuPage{Items: items, NextCursor: next})
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *server) GetSku(w http.ResponseWriter, r *http.Request, skuID uuid.UUID) {

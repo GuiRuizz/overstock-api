@@ -81,13 +81,17 @@ func lockLocations(ctx context.Context, tx pgx.Tx, warehouseID, target uuid.UUID
 	return nil
 }
 
-// ensurePlacement makes the row of a SKU at a location exist, empty if it is new. The location must be locked.
-func ensurePlacement(ctx context.Context, tx pgx.Tx, warehouseID, skuID, locationID uuid.UUID) (id uuid.UUID, err error) {
-	_, err = tx.Exec(ctx, `
+// ensurePlacements makes the rows of SKUs at a location exist, empty if they are new. The location must be locked.
+func ensurePlacements(ctx context.Context, tx pgx.Tx, warehouseID, locationID uuid.UUID, skuIDs ...uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
 		INSERT INTO placements (warehouse_id, sku_id, location_id, present, loose_units, total_units, quantity_recorded_at, last_seen_at)
-		VALUES ($1, $2, $3, false, 0, 0, clock_timestamp(), clock_timestamp()) ON CONFLICT (sku_id, location_id) DO NOTHING`,
-		warehouseID, skuID, locationID)
-	if err != nil {
+		SELECT $1, unnest($3::uuid[]), $2, false, 0, 0, clock_timestamp(), clock_timestamp() ON CONFLICT (sku_id, location_id) DO NOTHING`,
+		warehouseID, locationID, skuIDs)
+	return err
+}
+
+func ensurePlacement(ctx context.Context, tx pgx.Tx, warehouseID, skuID, locationID uuid.UUID) (id uuid.UUID, err error) {
+	if err := ensurePlacements(ctx, tx, warehouseID, locationID, skuID); err != nil {
 		return id, err
 	}
 	err = tx.QueryRow(ctx, "SELECT id FROM placements WHERE sku_id = $1 AND location_id = $2", skuID, locationID).Scan(&id)
@@ -139,9 +143,11 @@ type stockChange struct {
 	// notSeen keeps the last-seen time.
 	notSeen      bool
 	clearMissing bool
-	reason       api.StockMovementReason
-	units        *int
-	note         *string
+	// onlyIfChanged leaves the history alone when the SKU and quantity stay the same.
+	onlyIfChanged bool
+	reason        api.StockMovementReason
+	units         *int
+	note          *string
 }
 
 // applyChange is the only code that writes a placement and its history. The caller has locked the
@@ -186,6 +192,9 @@ func applyChange(ctx context.Context, tx pgx.Tx, p placement, c stockChange) err
 		if _, err := tx.Exec(ctx, "UPDATE locations SET version = version + 1 WHERE id = $1", p.locationID); err != nil {
 			return err
 		}
+	}
+	if c.onlyIfChanged && !changed {
+		return nil
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO stock_movements (warehouse_id, user_id, sku_id, location_id, location_code, before, after, units, reason, note)

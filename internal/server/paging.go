@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/base64"
 
+	"github.com/google/uuid"
+
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
@@ -25,6 +27,19 @@ func decodeCursor(cursor *string) (string, error) {
 		return "", errInvalidCursor
 	}
 	return string(key), nil
+}
+
+// decodeIDCursor is for lists ordered by ID. It returns nil for the first page.
+func decodeIDCursor(cursor *string) (*uuid.UUID, error) {
+	key, err := decodeCursor(cursor)
+	if err != nil || key == "" {
+		return nil, err
+	}
+	id, err := uuid.Parse(key)
+	if err != nil {
+		return nil, errInvalidCursor
+	}
+	return &id, nil
 }
 
 // cutPage takes the items of a query with one row more than the limit, which tells whether there is a next page.
