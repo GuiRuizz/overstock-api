@@ -171,6 +171,27 @@ func TestLayoutETag(t *testing.T) {
 	}
 }
 
+func TestFloorSize(t *testing.T) {
+	resetWarehouse(t)
+	admin := adminToken(t)
+	w := call("GET", "/layout", admin, "")
+	if layout := decode[api.Layout](t, w, 200); layout.Floor != nil {
+		t.Errorf("floor before it is set = %+v", layout.Floor)
+	}
+	etag := w.Header().Get("ETag")
+	want := api.FloorSize{WidthMm: 20000, DepthMm: 12500}
+	if got := decode[api.FloorSize](t, call("PUT", "/layout/floor", admin, `{"widthMm":20000,"depthMm":12500}`), 200); got != want {
+		t.Errorf("answer = %+v", got)
+	}
+	w = call("GET", "/layout", admin, "")
+	if layout := decode[api.Layout](t, w, 200); layout.Floor == nil || *layout.Floor != want || w.Header().Get("ETag") == etag {
+		t.Errorf("layout = %+v, ETag %s", layout, w.Header().Get("ETag"))
+	}
+	wantProblem(t, call("PUT", "/layout/floor", admin, `{"widthMm":999,"depthMm":12500}`), 400, "validation_failed")
+	staff := signIn(t, addUser(t, api.Staff).Username)
+	wantProblem(t, call("PUT", "/layout/floor", staff, `{"widthMm":20000,"depthMm":12500}`), 403, "role_not_allowed")
+}
+
 func TestLocationContents(t *testing.T) {
 	resetWarehouse(t)
 	admin := adminToken(t)

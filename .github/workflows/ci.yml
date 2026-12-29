@@ -33,8 +33,7 @@ jobs:
           BASE: origin/${{ github.base_ref }}
         run: |
           git show "$BASE:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
-          # The file allows the one-time renames of contract 2.0.0. The next contract change must remove it.
-          go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR --err-ignore docs/breaking-changes-allowed.txt "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
+          go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
 
   go:
     runs-on: ubuntu-24.04

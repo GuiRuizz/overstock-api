@@ -53,12 +53,12 @@ func (s *server) GetLayout(w http.ResponseWriter, r *http.Request, params api.Ge
 		writeError(w, r, err)
 		return
 	}
-	body, err := json.Marshal(api.Layout{WarehouseId: wh.id, Columns: columns})
+	body, err := json.Marshal(api.Layout{WarehouseId: wh.id, Floor: wh.floor, Columns: columns})
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	// The body holds the mode and every column, so its hash changes exactly when they do.
+	// The body holds the mode, the floor and every column, so its hash changes exactly when they do.
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))
 	w.Header().Set("ETag", etag)
 	// The browser may keep the layout, but must ask whether it is current, and whether the user is signed in.
@@ -79,6 +79,21 @@ func etagMatches(ifNoneMatch, etag string) bool {
 		}
 	}
 	return false
+}
+
+func (s *server) SetFloorSize(w http.ResponseWriter, r *http.Request) {
+	var body api.FloorSize
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	_, err := s.db.Exec(r.Context(), "UPDATE warehouses SET floor_width_mm = $2, floor_depth_mm = $3 WHERE id = $1",
+		currentSession(r.Context()).user.Warehouse.Id, body.WidthMm, body.DepthMm)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *server) CreateColumn(w http.ResponseWriter, r *http.Request, params api.CreateColumnParams) {
