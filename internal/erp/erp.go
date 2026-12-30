@@ -13,8 +13,8 @@ type Source interface {
 	Products(ctx context.Context) ([]Product, error)
 	// Stock returns the stock figure of every product that has one.
 	Stock(ctx context.Context) ([]Stock, error)
-	// Orders returns the orders that are ready to pick, and those that were cancelled since. An order
-	// that is left out stays as it is.
+	// Orders returns every order that is ready to pick. One that is left out is no longer to be picked.
+	// Only the fake is different: there, it stays as it is, and Cancelled cancels it.
 	Orders(ctx context.Context) ([]Order, error)
 }
 

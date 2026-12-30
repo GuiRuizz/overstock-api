@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,7 +20,8 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/erp"
 )
 
-const syncTimeout = 2 * time.Minute
+// A large ERP takes many pages.
+const syncTimeout = 5 * time.Minute
 
 // syncErrors are the codes a run can fail with, and what they mean. The ERP's own words only go to the log.
 var syncErrors = map[string]string{
@@ -27,18 +32,41 @@ var syncErrors = map[string]string{
 	"internal":            "Overstock failed to save the data. Nothing was imported.",
 }
 
-// Syncer imports from the ERP, one run at a time. This works because there is one API process.
-// shortcut: every company imports from the same source, which is only right for the fake. A real ERP
-// needs a connection for each company, chosen in runOpen, before a second company uses it.
+// Syncer imports from the ERPs, one run at a time for each company. This works because there is one API
+// process.
 type Syncer struct {
 	db       *pgxpool.Pool
-	source   erp.Source // nil when nothing is connected
+	source   erp.Source  // the fake, for companies that connected no ERP; nil without it
+	secrets  cipher.AEAD // encrypts the credentials; nil when no ERP can be connected
+	client   *http.Client
 	interval time.Duration
 	wake     chan struct{}
+	busy     sync.Map // the runs in progress, by ID
 }
 
-func NewSyncer(db *pgxpool.Pool, source erp.Source, interval time.Duration) *Syncer {
-	return &Syncer{db: db, source: source, interval: interval, wake: make(chan struct{}, 1)}
+// NewSyncer takes the key that encrypts the credentials of ERPs. Without one, no ERP can be connected.
+func NewSyncer(db *pgxpool.Pool, source erp.Source, credentialsKey []byte, interval time.Duration) (*Syncer, error) {
+	y := &Syncer{db: db, source: source, client: erp.NewClient(), interval: interval, wake: make(chan struct{}, 1)}
+	if len(credentialsKey) == 0 {
+		return y, nil
+	}
+	if len(credentialsKey) != 32 {
+		return nil, errors.New("the key for ERP credentials must have 32 bytes")
+	}
+	block, err := aes.NewCipher(credentialsKey)
+	if err != nil {
+		return nil, err
+	}
+	y.secrets, err = cipher.NewGCMWithRandomNonce(block)
+	return y, err
+}
+
+// wakeUp makes Run look for open runs now. If a wake-up is already waiting, that one is enough.
+func (y *Syncer) wakeUp() {
+	select {
+	case y.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Run syncs now, then on schedule and on demand, until ctx ends.
@@ -50,21 +78,22 @@ func (y *Syncer) Run(ctx context.Context) {
 	if err != nil {
 		slog.ErrorContext(ctx, "cannot close interrupted syncs", "error", err)
 	}
-	if y.source == nil {
-		return
-	}
+	var open sync.WaitGroup
+	defer open.Wait()
 	ticker := time.NewTicker(y.interval)
 	defer ticker.Stop()
 	for scheduled := true; ; {
 		if scheduled {
 			_, err := y.db.Exec(ctx, `
-				INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses WHERE active
-				ON CONFLICT (warehouse_id) WHERE status = 'running' DO NOTHING`)
+				INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses w
+				WHERE active AND ($1 OR EXISTS (SELECT FROM erp_connections WHERE warehouse_id = w.id))
+				ON CONFLICT (warehouse_id) WHERE status = 'running' DO NOTHING`, y.source != nil)
 			if err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "cannot start the scheduled syncs", "error", err)
 			}
 		}
-		y.runOpen(ctx)
+		// Not waited for, so a slow ERP does not hold up the other companies.
+		open.Go(func() { y.runOpen(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -97,8 +126,8 @@ func openRun(ctx context.Context, q querier, warehouseID uuid.UUID) (api.SyncRun
 	return pgx.CollectExactlyOneRow(rows, scanRun)
 }
 
-// runOpen does the open runs, one company after the other. Each run ends by itself, whatever
-// happens to the others.
+// runOpen does the open runs, all at the same time. Each run ends by itself, whatever happens to the
+// others.
 func (y *Syncer) runOpen(ctx context.Context) {
 	rows, _ := y.db.Query(ctx, "SELECT id, warehouse_id FROM sync_runs WHERE status = 'running' ORDER BY id")
 	runs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[openSync])
@@ -108,9 +137,17 @@ func (y *Syncer) runOpen(ctx context.Context) {
 		}
 		return
 	}
+	var all sync.WaitGroup
 	for _, run := range runs {
-		y.runOne(ctx, run)
+		if _, started := y.busy.LoadOrStore(run.ID, true); started {
+			continue
+		}
+		all.Go(func() {
+			defer y.busy.Delete(run.ID)
+			y.runOne(ctx, run)
+		})
 	}
+	all.Wait()
 }
 
 type openSync struct{ ID, WarehouseID uuid.UUID }
@@ -119,6 +156,9 @@ type openSync struct{ ID, WarehouseID uuid.UUID }
 func (y *Syncer) runOne(ctx context.Context, run openSync) {
 	id := run.ID
 	err := y.importAll(ctx, run)
+	if errors.Is(err, errConnectionChanged) {
+		err = y.importAll(ctx, run)
+	}
 	if err == nil || ctx.Err() != nil {
 		return // if the server is stopping, Run closes this run at the next start
 	}
@@ -142,15 +182,22 @@ func (y *Syncer) runOne(ctx context.Context, run openSync) {
 func (y *Syncer) importAll(ctx context.Context, run openSync) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	products, err := y.source.Products(ctx)
+	source, connection, err := y.sourceOf(ctx, run.WarehouseID)
 	if err != nil {
 		return err
 	}
-	stock, err := y.source.Stock(ctx)
+	if c, ok := source.(io.Closer); ok {
+		defer c.Close() // a failure only leaves a session in the ERP, which ends by itself
+	}
+	products, err := source.Products(ctx)
 	if err != nil {
 		return err
 	}
-	orders, err := y.source.Orders(ctx)
+	stock, err := source.Stock(ctx)
+	if err != nil {
+		return err
+	}
+	orders, err := source.Orders(ctx)
 	if err != nil {
 		return err
 	}
@@ -158,6 +205,12 @@ func (y *Syncer) importAll(ctx context.Context, run openSync) error {
 		return err
 	}
 	return inTx(ctx, y.db, func(tx pgx.Tx) error {
+		if err := connection.stillCurrent(ctx, tx); err != nil {
+			return err
+		}
+		if err := leavePreviousERP(ctx, tx, connection, products); err != nil {
+			return err
+		}
 		// Both statements touch only rows that differ, so a repeated sync changes nothing (AC-11).
 		added, altered, err := countChanges(tx.Query(ctx, `
 			INSERT INTO skus AS s (warehouse_id, erp_id, code, name, barcode, photo_url, active)
@@ -181,13 +234,20 @@ func (y *Syncer) importAll(ctx context.Context, run openSync) error {
 		if err != nil {
 			return err
 		}
+		ordersGone := 0
+		if connection.Provider != "" {
+			// A real ERP gives every order that is ready. One that is missing was cancelled, delivered or held.
+			if ordersGone, err = cancelOrders(ctx, tx, run.WarehouseID, orders); err != nil {
+				return err
+			}
+		}
 		ordersAdded, ordersAltered, err := importOrders(ctx, tx, run.WarehouseID, orders)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE sync_runs SET status = 'succeeded', created = $2, updated = $3, finished_at = clock_timestamp() WHERE id = $1`,
-			run.ID, added+figuresAdded+ordersAdded, altered+figuresAltered+ordersAltered)
+			run.ID, added+figuresAdded+ordersAdded, altered+figuresAltered+ordersAltered+ordersGone)
 		return err
 	})
 }
@@ -309,16 +369,15 @@ func (s *server) StartSync(w http.ResponseWriter, r *http.Request, params api.St
 		return
 	}
 	s.idempotent(w, r, params.IdempotencyKey, requestHash, http.StatusAccepted, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		warehouseID := currentSession(ctx).user.Warehouse.Id
 		if s.syncer.source == nil {
-			return nil, conflict("not_connected")
+			if _, err := readConnection(ctx, tx, warehouseID); err != nil {
+				return nil, err
+			}
 		}
-		return openRun(ctx, tx, currentSession(ctx).user.Warehouse.Id)
+		return openRun(ctx, tx, warehouseID)
 	})
-	// After the commit, so the run can be found. If a wake-up is already waiting, that one is enough.
-	select {
-	case s.syncer.wake <- struct{}{}:
-	default:
-	}
+	s.syncer.wakeUp() // after the commit, so the run can be found
 }
 
 func (s *server) GetSyncRun(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
@@ -354,37 +413,4 @@ func (s *server) GetSyncStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
-}
-
-func (s *server) GetErpConnection(w http.ResponseWriter, r *http.Request) {
-	warehouseID := currentSession(r.Context()).user.Warehouse.Id
-	connection := api.ErpConnection{State: api.NotConnected}
-	if _, fake := s.syncer.source.(*erp.Fake); fake {
-		connection.Provider = new("fake")
-	}
-	var latestCode *string
-	err := s.db.QueryRow(r.Context(), `
-		SELECT (SELECT finished_at FROM sync_runs WHERE warehouse_id = $1 AND status = 'succeeded' ORDER BY id DESC LIMIT 1),
-			(SELECT id FROM sync_runs WHERE warehouse_id = $1 AND status = 'running'),
-			(SELECT error_code FROM sync_runs WHERE warehouse_id = $1 AND status <> 'running' ORDER BY id DESC LIMIT 1)`,
-		warehouseID).Scan(&connection.LastSuccessfulSyncAt, &connection.RunningSyncId, &latestCode)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	if s.syncer.source != nil {
-		connection.State = api.Connected
-		if latestCode != nil && *latestCode == "needs_administrator" {
-			connection.State = api.ActionRequired
-		}
-	}
-	rows, _ := s.db.Query(r.Context(), "SELECT "+runColumns+` FROM sync_runs
-		WHERE warehouse_id = $1 AND status = 'failed' ORDER BY id DESC LIMIT 1`, warehouseID)
-	failed, err := pgx.CollectExactlyOneRow(rows, scanRun)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, err)
-		return
-	}
-	connection.LastError = failed.Error
-	writeJSON(w, http.StatusOK, connection)
 }

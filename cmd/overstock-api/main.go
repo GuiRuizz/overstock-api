@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -196,7 +197,17 @@ func serve(ctx context.Context) error {
 		source = &erp.Fake{Path: path}
 		slog.Warn("the fake ERP is active: products and stock are made up", "file", path)
 	}
-	syncer := server.NewSyncer(db, source, interval)
+	credentialsKey, err := base64.StdEncoding.DecodeString(os.Getenv("ERP_CREDENTIALS_KEY"))
+	if err != nil {
+		return errors.New("ERP_CREDENTIALS_KEY must be Base64")
+	}
+	if len(credentialsKey) == 0 {
+		slog.Warn("no ERP_CREDENTIALS_KEY: companies cannot connect an ERP")
+	}
+	syncer, err := server.NewSyncer(db, source, credentialsKey, interval)
+	if err != nil {
+		return err
+	}
 	store, err := photoStore()
 	if err != nil {
 		return err

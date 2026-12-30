@@ -8,7 +8,7 @@ import (
 )
 
 // Fake reads its data from a JSON file each time, so editing the file simulates changes in the ERP,
-// and `"unavailable": true` in it simulates an outage. It says nothing about how Lexos really works.
+// and `"unavailable": true` in it simulates an outage. It says nothing about how a real ERP works.
 type Fake struct{ Path string }
 
 type fakeData struct {

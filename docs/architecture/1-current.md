@@ -16,7 +16,7 @@ Nothing is deployed yet. The API, PostgreSQL and MinIO run on a development PC, 
 | API | One Go process: HTTP, the ERP sync and an hourly cleanup |
 | PostgreSQL 18 | All data of all companies, separated by `warehouse_id` |
 | MinIO | Company and support photos. Only the API reaches it |
-| ERP | An interface with a fake that reads a JSON file. It gives every company the same data |
+| ERP | One connection for each company: SAP Business One, SAP S/4HANA, TOTVS Protheus or Oracle Fusion Cloud. A fake that reads a JSON file serves the others |
 
 ## Security in place
 
@@ -30,7 +30,7 @@ Nothing is deployed yet. The API, PostgreSQL and MinIO run on a development PC, 
 ## Not built yet
 
 - Live updates (`GET /events`). Screens reload, and the support pages of the web ask again every 15 or 30 seconds.
-- An adapter for a real ERP, and a connection for each company.
+- A test of the ERP adapters on real ERPs, and an adapter for Lexos Hub.
 - Metrics, alarms, backups and any production environment.
 
 ## What limits growth
