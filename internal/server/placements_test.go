@@ -177,18 +177,14 @@ func TestMoveInFixedMode(t *testing.T) {
 	wantProblem(t, move(staff, p.Id, uuid.New(), ""), 404, "not_found")
 	wantProblem(t, move(staff, uuid.New(), levels[1].Id, ""), 404, "not_found")
 
-	if _, err := ownerDB.Exec(t.Context(), "UPDATE placements SET reserved_units = 50 WHERE id = $1", p.Id); err != nil {
-		t.Fatal(err)
-	}
+	hold(t, p.Id, 50)
 	wantProblem(t, move(staff, p.Id, levels[1].Id, ""), 409, "stock_reserved")
 	wantProblem(t, move(staff, p.Id, levels[1].Id, quantity("1x12", 0)), 409, "stock_reserved")
 	left := decode[api.MoveResult](t, move(staff, p.Id, levels[1].Id, quantity("", 2)), 200)
 	if left.From.ReservedUnits != 50 {
 		t.Errorf("reserved = %d", left.From.ReservedUnits)
 	}
-	if _, err := ownerDB.Exec(t.Context(), "UPDATE placements SET reserved_units = 0"); err != nil {
-		t.Fatal(err)
-	}
+	execOwner(t, "UPDATE picking_sessions SET expires_at = now()")
 
 	all := decode[api.MoveResult](t, move(staff, p.Id, levels[1].Id, ""), 200)
 	if all.From != nil {
@@ -270,10 +266,9 @@ func TestCorrectPlacement(t *testing.T) {
 	wantProblem(t, correct(signIn(t, addUser(t, api.Staff).Username), p, quantity("", 1), ""), 403, "role_not_allowed")
 	wantProblem(t, correct(admin, p, "null", ""), 409, "quantity_required")
 
-	_, err := ownerDB.Exec(t.Context(), "UPDATE placements SET reserved_units = 40, reported_missing_at = now()")
-	if err != nil {
-		t.Fatal(err)
-	}
+	hold(t, p.Id, 15)
+	hold(t, p.Id, 25)
+	execOwner(t, "UPDATE placements SET reported_missing_at = now()")
 	wantProblem(t, correct(admin, p, quantity("2x12", 0), ""), 409, "stock_reserved")
 	fixed := decode[api.Placement](t, correct(admin, p, quantity("2x12", 0), `,"releaseReservations":true`), 200)
 	wantQuantity(t, fixed, "2x12 +0 =24")

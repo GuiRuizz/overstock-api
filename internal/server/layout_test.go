@@ -101,9 +101,9 @@ func TestLevelsWithStockStay(t *testing.T) {
 	resetWarehouse(t)
 	admin := adminToken(t)
 	column := newColumn(t, admin, "A03", 3)
-	placement := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[1].Id, true, 63, 0)
-	insert(t, insertPlacement, addSku(t, "SKU002"), column.Levels[1].Id, true, nil, 0)
-	insert(t, insertPlacement, addSku(t, "SKU003"), column.Levels[2].Id, false, nil, 0) // it left
+	placement := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[1].Id, true, 63)
+	insert(t, insertPlacement, addSku(t, "SKU002"), column.Levels[1].Id, true, nil)
+	insert(t, insertPlacement, addSku(t, "SKU003"), column.Levels[2].Id, false, nil) // it left
 
 	for name, w := range map[string]*httptest.ResponseRecorder{
 		"fewer levels": patchColumn(admin, column.Id, 1, `"levelCount":1`),
@@ -202,14 +202,15 @@ func TestLocationContents(t *testing.T) {
 		t.Errorf("empty = %+v", empty)
 	}
 
-	known := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, 103, 4)
-	insert(t, insertPlacement, addSku(t, "SKU002"), column.Levels[0].Id, false, nil, 0)
+	known := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, 103)
+	insert(t, insertPlacement, addSku(t, "SKU002"), column.Levels[0].Id, false, nil)
 	_, err := ownerDB.Exec(t.Context(), `
 		WITH b AS (INSERT INTO placement_boxes (placement_id, units_per_box, boxes) VALUES ($1, 20, 2), ($1, 12, 5))
 		UPDATE placements SET loose_units = 3 WHERE id = $1`, known)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hold(t, known, 4)
 	contents := decode[api.LocationContents](t, call("GET", path, admin, ""), 200)
 	if len(contents.Placements) != 1 {
 		t.Fatalf("contents = %+v", contents)

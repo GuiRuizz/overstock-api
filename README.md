@@ -79,7 +79,7 @@ They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no ad
 
 A product that disappears from the source stays as it is. Only its `active` state marks it as inactive. An order that disappears stays too; `"cancelled": true` cancels it. Orders that were already picked never change.
 
-Picking works in volatile mode. In fixed mode, reading or picking an order answers 501 `not_implemented`.
+In fixed mode, starting an order reserves its units (`reservations`). A reservation belongs to the picking session: it ends when the order is completed, released or cancelled, and stops counting 2 hours after the last change.
 
 ## Companies
 

@@ -79,15 +79,14 @@ type seenAt struct {
 	api.OtherLocation
 	room uuid.UUID
 	x, y int
+	// In fixed mode, free is the units there that no order holds.
+	placementID uuid.UUID
+	free        int
 }
 
-// readOrder returns the order with what to take and from where.
-// shortcut: only volatile mode, which the first customer uses. Fixed mode needs allocation and
-// reservations, and must come before a customer in fixed mode picks orders.
+// readOrder returns the order with what to take and from where. In fixed mode that is what the order holds
+// while somebody picks it, and what it would hold otherwise.
 func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api.OrderDetail, err error) {
-	if w.mode != api.Volatile {
-		return d, errFixedPicking
-	}
 	found, err := readOrders(ctx, q, w.id, "o.id = $2) f", id)
 	if err == nil && len(found) == 0 {
 		err = errNotFound
@@ -115,7 +114,7 @@ func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api
 	rows, _ := q.Query(ctx, `
 		SELECT n.id, n.sku_id, n.sku_code, s.name, s.photo_url, s.barcode, n.ordered_units, n.picked_units
 		FROM order_lines n JOIN orders o ON o.id = n.order_id LEFT JOIN skus s ON s.id = n.sku_id
-		WHERE n.order_id = $1 AND `+lineCounts, id)
+		WHERE n.order_id = $1 AND `+lineCounts+` ORDER BY n.sku_code`, id)
 	d.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (n api.OrderLine, err error) {
 		err = row.Scan(&n.Id, &n.SkuId, &n.SkuCode, &n.Name, &n.PhotoUrl, &n.Barcode, &n.OrderedUnits, &n.PickedUnits)
 		return n, err
@@ -131,6 +130,12 @@ func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api
 	if err != nil {
 		return d, err
 	}
+	var held map[uuid.UUID]map[uuid.UUID]int
+	if w.mode == api.Fixed && d.Session != nil {
+		if held, err = readReservations(ctx, q, id); err != nil {
+			return d, err
+		}
+	}
 
 	for i := range d.Lines {
 		n := &d.Lines[i]
@@ -143,10 +148,21 @@ func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api
 			n.Unresolved, n.MissingUnits = true, left
 			continue
 		}
+		var units map[uuid.UUID]int
+		if w.mode == api.Fixed {
+			if units = held[n.Id]; d.Order.Status == api.OrderStatusOpen {
+				units = allocate(places[*n.SkuId], left)
+			}
+			n.MissingUnits = max(left-sumUnits(units), 0)
+		}
 		before := 0
 		for _, place := range places[*n.SkuId] {
 			switch {
-			case place.RecordedNow && left > 0 && len(n.Tasks) == 0:
+			case units[place.placementID] > 0:
+				n.Tasks = append(n.Tasks, api.PickTask{
+					Location: place.Location, Units: units[place.placementID], LastSeenAt: place.LastSeenAt, PossiblyOutdated: place.PossiblyOutdated,
+				})
+			case w.mode != api.Fixed && place.RecordedNow && left > 0 && len(n.Tasks) == 0:
 				n.Tasks = append(n.Tasks, api.PickTask{
 					Location: place.Location, Units: left, LastSeenAt: place.LastSeenAt, PossiblyOutdated: place.PossiblyOutdated,
 				})
@@ -157,7 +173,10 @@ func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api
 				n.OtherLocations = append(n.OtherLocations, place.OtherLocation)
 			}
 		}
-		n.LocationUnknown = left > 0 && len(n.Tasks) == 0
+		slices.SortFunc(n.Tasks, func(a, b api.PickTask) int {
+			return compareWalk(placeAt(places[*n.SkuId], a.Location.Id), placeAt(places[*n.SkuId], b.Location.Id))
+		})
+		n.LocationUnknown = w.mode != api.Fixed && left > 0 && len(n.Tasks) == 0
 		for _, pick := range picks[n.Id] {
 			// Units that went back to a shelf cannot be undone as well.
 			if d.Order.Status != api.OrderStatusPicked && d.Order.Status != api.OrderStatusCancelled && pick.Units <= n.PickedUnits {
@@ -165,18 +184,48 @@ func readOrder(ctx context.Context, q querier, w warehouse, id uuid.UUID) (d api
 			}
 		}
 	}
+	first := map[uuid.UUID]*seenAt{}
+	for _, n := range d.Lines {
+		if n.SkuId != nil {
+			first[n.Id] = firstPlace(w.mode, places[*n.SkuId], n.Tasks, picks[n.Id])
+		}
+	}
 	slices.SortFunc(d.Lines, func(a, b api.OrderLine) int {
-		return cmp.Or(compareWalk(firstPlace(places, a), firstPlace(places, b)), cmp.Compare(a.SkuCode, b.SkuCode))
+		return cmp.Or(compareWalk(first[a.Id], first[b.Id]), cmp.Compare(a.SkuCode, b.SkuCode))
 	})
 	return d, nil
 }
 
 // firstPlace is where to take the line from, also after it was picked, so that lines keep their order.
-func firstPlace(places map[uuid.UUID][]seenAt, n api.OrderLine) *seenAt {
-	if n.SkuId == nil || len(places[*n.SkuId]) == 0 || !places[*n.SkuId][0].RecordedNow {
+func firstPlace(mode api.StockMode, places []seenAt, tasks []api.PickTask, picks []api.Pick) (first *seenAt) {
+	if mode != api.Fixed {
+		if len(places) > 0 && places[0].RecordedNow {
+			first = &places[0]
+		}
+		return first
+	}
+	closer := func(id uuid.UUID) {
+		if place := placeAt(places, id); compareWalk(place, first) < 0 {
+			first = place
+		}
+	}
+	for _, task := range tasks {
+		closer(task.Location.Id)
+	}
+	for _, pick := range picks {
+		if pick.Location != nil {
+			closer(pick.Location.Id)
+		}
+	}
+	return first
+}
+
+func placeAt(places []seenAt, locationID uuid.UUID) *seenAt {
+	i := slices.IndexFunc(places, func(p seenAt) bool { return p.Location.Id == locationID })
+	if i < 0 {
 		return nil
 	}
-	return &places[*n.SkuId][0]
+	return &places[i]
 }
 
 // compareWalk puts places in walking order, as counts do: room by room, oldest first, and then by Y, then X, then code. Unknown places go last.
@@ -193,21 +242,23 @@ func compareWalk(a, b *seenAt) int {
 }
 
 // readPlaces returns where each SKU of the order is recorded, then where it was before, each most
-// recently seen first.
+// recently seen first. A place where the SKU was reported missing is one where it was before.
 func readPlaces(ctx context.Context, q querier, w warehouse, orderID uuid.UUID) (map[uuid.UUID][]seenAt, error) {
 	now := time.Now()
 	places := map[uuid.UUID][]seenAt{}
 	rows, _ := q.Query(ctx, `
-		SELECT p.sku_id, p.present, p.last_seen_at, l.id, c.id, c.code, l.level, c.room_id, c.x_mm, c.y_mm
+		SELECT p.sku_id, p.present AND p.reported_missing_at IS NULL AS recorded, p.id,
+			CASE WHEN $2 AND p.present AND p.reported_missing_at IS NULL THEN greatest(p.total_units - `+reservedOfP+`, 0) ELSE 0 END,
+			p.last_seen_at, l.id, c.id, c.code, l.level, c.room_id, c.x_mm, c.y_mm
 		FROM placements p JOIN locations l ON l.id = p.location_id JOIN columns c ON c.id = l.column_id
 		WHERE p.sku_id IN (SELECT n.sku_id FROM order_lines n WHERE n.order_id = $1) AND l.removed_at IS NULL
-		ORDER BY p.present DESC, p.last_seen_at DESC, p.id`, orderID)
+		ORDER BY recorded DESC, p.last_seen_at DESC, p.id`, orderID, w.mode == api.Fixed)
 	var skuID, locationID, columnID uuid.UUID
 	var columnCode string
 	var level int
 	var place seenAt
 	_, err := pgx.ForEachRow(rows, []any{
-		&skuID, &place.RecordedNow, &place.LastSeenAt, &locationID, &columnID, &columnCode, &level, &place.room, &place.x, &place.y,
+		&skuID, &place.RecordedNow, &place.placementID, &place.free, &place.LastSeenAt, &locationID, &columnID, &columnCode, &level, &place.room, &place.x, &place.y,
 	}, func() error {
 		place.Location = w.locationRef(locationID, columnID, columnCode, level)
 		place.PossiblyOutdated = w.possiblyOutdated(columnID, place.LastSeenAt, now)

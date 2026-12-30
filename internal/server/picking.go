@@ -15,8 +15,6 @@ import (
 // sessionLength is how long an order stays with its picker after the last change (FR-20).
 const sessionLength = 2 * time.Hour
 
-var errFixedPicking = problemError{Status: http.StatusNotImplemented, Code: "not_implemented"}
-
 // picking is an order that this transaction has locked, for one command.
 type picking struct {
 	tx      pgx.Tx
@@ -48,9 +46,6 @@ func (s *server) changeOrder(w http.ResponseWriter, r *http.Request, id, key uui
 		if err != nil {
 			return nil, err
 		}
-		if wh.mode != api.Volatile {
-			return nil, errFixedPicking
-		}
 		p := picking{tx: tx, wh: wh, orderID: id, userID: userID}
 		err = tx.QueryRow(ctx, "SELECT status FROM orders WHERE id = $1 AND warehouse_id = $2 FOR UPDATE", id, wh.id).Scan(&p.status)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -68,8 +63,10 @@ func (s *server) changeOrder(w http.ResponseWriter, r *http.Request, id, key uui
 		if err := change(ctx, p); err != nil {
 			return nil, err
 		}
+		// Not one that has expired, because others may have reserved its units since.
 		_, err = tx.Exec(ctx, `
-			UPDATE picking_sessions SET expires_at = clock_timestamp() + $3::interval WHERE order_id = $1 AND picker_id = $2`,
+			UPDATE picking_sessions SET expires_at = clock_timestamp() + $3::interval
+			WHERE order_id = $1 AND picker_id = $2 AND expires_at > clock_timestamp()`,
 			id, userID, sessionLength)
 		if err != nil {
 			return nil, err
@@ -165,7 +162,19 @@ func (s *server) StartPicking(w http.ResponseWriter, r *http.Request, id uuid.UU
 		if err == nil && current != id {
 			err = problemError{Status: http.StatusConflict, Code: "picker_busy", OrderId: &current}
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return p.reserve(ctx)
+	})
+}
+
+func (s *server) ReallocatePicking(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.ReallocatePickingParams) {
+	s.changeOrder(w, r, id, params.IdempotencyKey, nil, func(ctx context.Context, p picking) error {
+		if err := p.checkPicker(); err != nil {
+			return err
+		}
+		return p.reserve(ctx)
 	})
 }
 
@@ -188,15 +197,18 @@ func (s *server) CompletePicking(w http.ResponseWriter, r *http.Request, id uuid
 		if err := p.checkPicker(); err != nil {
 			return err
 		}
-		var returns, missing bool
+		var returns, missing, reserved bool
 		err := p.tx.QueryRow(ctx, `
-			SELECT coalesce(bool_or(picked_units > ordered_units), false), coalesce(bool_or(picked_units < ordered_units), false)
-			FROM order_lines WHERE order_id = $1`, id).Scan(&returns, &missing)
+			SELECT coalesce(bool_or(picked_units > ordered_units), false), coalesce(bool_or(picked_units < ordered_units), false),
+				EXISTS (SELECT FROM reservations WHERE order_id = $1 AND units > 0)
+			FROM order_lines WHERE order_id = $1`, id).Scan(&returns, &missing, &reserved)
 		switch {
 		case err != nil:
 			return err
 		case returns:
 			return conflict("returns_pending")
+		case reserved:
+			return conflict("tasks_open")
 		case missing && !body.AcceptMissing:
 			return conflict("units_missing")
 		}
@@ -219,6 +231,9 @@ func (s *server) ConfirmPick(w http.ResponseWriter, r *http.Request, id uuid.UUI
 		}
 		if body.Units > line.ordered-line.picked {
 			return conflict("units_exceed_line")
+		}
+		if p.wh.mode == api.Fixed {
+			return p.takeReserved(ctx, line, body)
 		}
 		if err := p.addPicked(ctx, line.id, body.Units); err != nil {
 			return err
@@ -254,12 +269,15 @@ func (s *server) UndoPick(w http.ResponseWriter, r *http.Request, id, pickID uui
 		var placementID *uuid.UUID
 		var presentBefore *bool
 		var seenBefore, seenAfter *time.Time
+		var ordered int
+		var taken *api.StockQuantity
 		err := p.tx.QueryRow(ctx, `
-			SELECT k.units, k.line_id, n.picked_units, k.undone_at IS NOT NULL, k.present_before, k.seen_before, k.seen_after, p.id
+			SELECT k.units, k.line_id, n.picked_units, k.undone_at IS NOT NULL, k.present_before, k.seen_before, k.seen_after, p.id,
+				n.ordered_units, k.taken
 			FROM picks k JOIN order_lines n ON n.id = k.line_id
 				LEFT JOIN placements p ON p.sku_id = n.sku_id AND p.location_id = k.location_id
 			WHERE k.id = $1 AND n.order_id = $2`, pickID, id).
-			Scan(&units, &lineID, &picked, &undone, &presentBefore, &seenBefore, &seenAfter, &placementID)
+			Scan(&units, &lineID, &picked, &undone, &presentBefore, &seenBefore, &seenAfter, &placementID, &ordered, &taken)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = errNotFound
 		}
@@ -288,6 +306,22 @@ func (s *server) UndoPick(w http.ResponseWriter, r *http.Request, id, pickID uui
 			return err
 		}
 		at := locked[*placementID]
+		// A pick from before the change to fixed mode was taken off the quantity then. One from before the
+		// change to volatile mode was taken off when it was made.
+		if p.wh.mode == api.Fixed || taken != nil {
+			if err := p.putBack(ctx, at, units, taken, api.StockMovementReasonPickUndone); err != nil || p.wh.mode != api.Fixed {
+				return err
+			}
+			held, err := readReservations(ctx, p.tx, id)
+			if err != nil {
+				return err
+			}
+			// Less than was picked if the ERP reduced the line.
+			if again := min(units, ordered-picked+units-sumUnits(held[lineID])); again > 0 {
+				return p.hold(ctx, lineID, at.id, again)
+			}
+			return nil
+		}
 		// Seen there again since, such as by a count, means that the record does not rest on this pick.
 		restore := at.lastSeenAt.Equal(*seenAfter)
 		err = applyChange(ctx, p.tx, at, stockChange{
@@ -321,6 +355,9 @@ func (s *server) ReportItemNotFound(w http.ResponseWriter, r *http.Request, id u
 		}
 		if err != nil {
 			return err
+		}
+		if p.wh.mode == api.Fixed {
+			return p.reportReservedMissing(ctx, line, body)
 		}
 		ids := make([]uuid.UUID, 0, 2)
 		if body.FoundAtLocationId != nil {
@@ -370,6 +407,17 @@ func (s *server) ReturnPickedUnits(w http.ResponseWriter, r *http.Request, id uu
 		}
 		if err := lockLocations(ctx, p.tx, p.wh.id, body.LocationId); err != nil {
 			return err
+		}
+		if p.wh.mode == api.Fixed {
+			id, err := ensurePlacement(ctx, p.tx, p.wh.id, *line.skuID, body.LocationId)
+			if err != nil {
+				return err
+			}
+			locked, err := lockPlacements(ctx, p.tx, id)
+			if err != nil {
+				return err
+			}
+			return p.putBack(ctx, locked[id], body.Units, nil, api.StockMovementReasonReturned)
 		}
 		_, err = p.seen(ctx, *line.skuID, body.LocationId,
 			stockChange{reason: api.StockMovementReasonReturned, units: &body.Units, pickedUnits: -body.Units})
