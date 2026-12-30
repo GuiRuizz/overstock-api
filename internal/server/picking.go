@@ -43,15 +43,15 @@ func (s *server) changeOrder(w http.ResponseWriter, r *http.Request, id, key uui
 		return
 	}
 	s.idempotent(w, r, key, requestHash, http.StatusOK, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		user := currentSession(ctx).user
-		wh, err := loadWarehouse(ctx, tx, user.Warehouse.Id, "FOR SHARE")
+		userID := currentSession(ctx).user.Id
+		wh, err := loadWarehouse(ctx, tx, currentSession(ctx).user.Warehouse.Id, "FOR SHARE")
 		if err != nil {
 			return nil, err
 		}
 		if wh.mode != api.Volatile {
 			return nil, errFixedPicking
 		}
-		p := picking{tx: tx, wh: wh, orderID: id, userID: user.Id}
+		p := picking{tx: tx, wh: wh, orderID: id, userID: userID}
 		err = tx.QueryRow(ctx, "SELECT status FROM orders WHERE id = $1 AND warehouse_id = $2 FOR UPDATE", id, wh.id).Scan(&p.status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = errNotFound
@@ -70,7 +70,7 @@ func (s *server) changeOrder(w http.ResponseWriter, r *http.Request, id, key uui
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE picking_sessions SET expires_at = clock_timestamp() + $3::interval WHERE order_id = $1 AND picker_id = $2`,
-			id, user.Id, sessionLength)
+			id, userID, sessionLength)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +172,7 @@ func (s *server) StartPicking(w http.ResponseWriter, r *http.Request, id uuid.UU
 func (s *server) ReleasePicking(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.ReleasePickingParams) {
 	s.changeOrder(w, r, id, params.IdempotencyKey, nil, func(ctx context.Context, p picking) error {
 		err := p.checkPicker()
-		if p.picker != nil && currentSession(ctx).user.Role == api.Admin {
+		if p.picker != nil && currentSession(ctx).user.Role == api.AccountAdmin {
 			err = nil
 		}
 		if err != nil {

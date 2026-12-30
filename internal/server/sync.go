@@ -28,6 +28,8 @@ var syncErrors = map[string]string{
 }
 
 // Syncer imports from the ERP, one run at a time. This works because there is one API process.
+// shortcut: every company imports from the same source, which is only right for the fake. A real ERP
+// needs a connection for each company, chosen in runOpen, before a second company uses it.
 type Syncer struct {
 	db       *pgxpool.Pool
 	source   erp.Source // nil when nothing is connected
@@ -55,8 +57,11 @@ func (y *Syncer) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for scheduled := true; ; {
 		if scheduled {
-			if _, err := openRun(ctx, y.db); err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "cannot start the scheduled sync", "error", err)
+			_, err := y.db.Exec(ctx, `
+				INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses WHERE active
+				ON CONFLICT (warehouse_id) WHERE status = 'running' DO NOTHING`)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "cannot start the scheduled syncs", "error", err)
 			}
 		}
 		y.runOpen(ctx)
@@ -82,26 +87,38 @@ func scanRun(row pgx.CollectableRow) (run api.SyncRun, err error) {
 	return run, err
 }
 
-// openRun returns the run in progress, or a new one. The update changes nothing; it only makes
+// openRun returns the run in progress of a company, or a new one. The update changes nothing; it only makes
 // PostgreSQL return the existing row, even if it ends at this moment.
-func openRun(ctx context.Context, q querier) (api.SyncRun, error) {
+func openRun(ctx context.Context, q querier, warehouseID uuid.UUID) (api.SyncRun, error) {
 	rows, _ := q.Query(ctx, `
-		INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses
+		INSERT INTO sync_runs (warehouse_id) VALUES ($1)
 		ON CONFLICT (warehouse_id) WHERE status = 'running' DO UPDATE SET status = 'running'
-		RETURNING `+runColumns)
+		RETURNING `+runColumns, warehouseID)
 	return pgx.CollectExactlyOneRow(rows, scanRun)
 }
 
-// runOpen does the open run, if there is one, and records how it ended.
+// runOpen does the open runs, one company after the other. Each run ends by itself, whatever
+// happens to the others.
 func (y *Syncer) runOpen(ctx context.Context) {
-	var id uuid.UUID
-	err := y.db.QueryRow(ctx, "SELECT id FROM sync_runs WHERE status = 'running'").Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	rows, _ := y.db.Query(ctx, "SELECT id, warehouse_id FROM sync_runs WHERE status = 'running' ORDER BY id")
+	runs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[openSync])
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "cannot read the open syncs", "error", err)
+		}
 		return
 	}
-	if err == nil {
-		err = y.importAll(ctx, id)
+	for _, run := range runs {
+		y.runOne(ctx, run)
 	}
+}
+
+type openSync struct{ ID, WarehouseID uuid.UUID }
+
+// runOne does a run and records how it ended.
+func (y *Syncer) runOne(ctx context.Context, run openSync) {
+	id := run.ID
+	err := y.importAll(ctx, run)
 	if err == nil || ctx.Err() != nil {
 		return // if the server is stopping, Run closes this run at the next start
 	}
@@ -122,7 +139,7 @@ func (y *Syncer) runOpen(ctx context.Context) {
 }
 
 // importAll saves all the data and the result of the run together, or nothing.
-func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
+func (y *Syncer) importAll(ctx context.Context, run openSync) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	products, err := y.source.Products(ctx)
@@ -144,60 +161,62 @@ func (y *Syncer) importAll(ctx context.Context, runID uuid.UUID) error {
 		// Both statements touch only rows that differ, so a repeated sync changes nothing (AC-11).
 		added, altered, err := countChanges(tx.Query(ctx, `
 			INSERT INTO skus AS s (warehouse_id, erp_id, code, name, barcode, photo_url, active)
-			SELECT w.id, p."erpId", p.sku, p.name, p.barcode, p."photoUrl", p.active
-			FROM warehouses w, json_to_recordset($1::json)
+			SELECT $2::uuid, p."erpId", p.sku, p.name, p.barcode, p."photoUrl", p.active
+			FROM json_to_recordset($1::json)
 				AS p ("erpId" text, sku text, name text, barcode text, "photoUrl" text, active boolean)
 			ON CONFLICT (warehouse_id, erp_id) DO UPDATE SET code = excluded.code, name = excluded.name,
 				barcode = excluded.barcode, photo_url = excluded.photo_url, active = excluded.active
 			WHERE (s.code, s.name, s.barcode, s.photo_url, s.active)
 				IS DISTINCT FROM (excluded.code, excluded.name, excluded.barcode, excluded.photo_url, excluded.active)
-			RETURNING old.id IS NULL`, products))
+			RETURNING old.id IS NULL`, products, run.WarehouseID))
 		if err != nil {
 			return err
 		}
 		// A figure for an unknown product is left out. If the product is new, the next sync brings both.
 		figuresAdded, figuresAltered, err := countChanges(tx.Query(ctx, `
 			UPDATE skus s SET erp_units = f.units
-			FROM warehouses w, json_to_recordset($1::json) AS f ("erpId" text, units bigint)
-			WHERE s.warehouse_id = w.id AND s.erp_id = f."erpId" AND s.erp_units IS DISTINCT FROM f.units
-			RETURNING old.erp_units IS NULL`, stock))
+			FROM json_to_recordset($1::json) AS f ("erpId" text, units bigint)
+			WHERE s.warehouse_id = $2 AND s.erp_id = f."erpId" AND s.erp_units IS DISTINCT FROM f.units
+			RETURNING old.erp_units IS NULL`, stock, run.WarehouseID))
 		if err != nil {
 			return err
 		}
-		ordersAdded, ordersAltered, err := importOrders(ctx, tx, orders)
+		ordersAdded, ordersAltered, err := importOrders(ctx, tx, run.WarehouseID, orders)
 		if err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE sync_runs SET status = 'succeeded', created = $2, updated = $3, finished_at = clock_timestamp() WHERE id = $1`,
-			runID, added+figuresAdded+ordersAdded, altered+figuresAltered+ordersAltered)
+			run.ID, added+figuresAdded+ordersAdded, altered+figuresAltered+ordersAltered)
 		return err
 	})
 }
 
 // importOrders adds new orders and changes those that are not picked yet (FR-26). An order that was
 // picked or cancelled stays as it is. Every statement touches only rows that differ (AC-11).
-func importOrders(ctx context.Context, tx pgx.Tx, orders []erp.Order) (added, altered int, err error) {
+func importOrders(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID, orders []erp.Order) (added, altered int, err error) {
 	const received = `json_to_recordset($1::json) AS e ("erpId" text, number text, cancelled boolean, lines json)`
 	// The order is locked before its lines, as in every picking command.
 	_, err = tx.Exec(ctx, `
-		SELECT FROM orders WHERE status = 'open' AND erp_id IN (SELECT e."erpId" FROM `+received+`) ORDER BY id FOR UPDATE`, orders)
+		SELECT FROM orders WHERE warehouse_id = $2 AND status = 'open' AND erp_id IN (SELECT e."erpId" FROM `+received+`)
+		ORDER BY id FOR UPDATE`, orders, warehouseID)
 	if err != nil {
 		return 0, 0, err
 	}
 	for _, change := range []string{
 		`INSERT INTO orders AS o (warehouse_id, erp_id, number, status)
-		SELECT w.id, e."erpId", e.number, 'open' FROM warehouses w, ` + received + ` WHERE NOT e.cancelled
+		SELECT $2::uuid, e."erpId", e.number, 'open' FROM ` + received + ` WHERE NOT e.cancelled
 		ON CONFLICT (warehouse_id, erp_id) DO UPDATE SET number = excluded.number
 		WHERE o.status = 'open' AND o.number <> excluded.number
 		RETURNING old.id IS NULL`,
 
 		`UPDATE orders o SET status = 'cancelled' FROM ` + received + `
-		WHERE o.erp_id = e."erpId" AND e.cancelled AND o.status = 'open'
+		WHERE o.warehouse_id = $2 AND o.erp_id = e."erpId" AND e.cancelled AND o.status = 'open'
 		RETURNING false`,
 
 		`INSERT INTO order_lines AS n (order_id, sku_code, ordered_units)
-		SELECT o.id, l.sku, sum(l.units) FROM ` + received + ` JOIN orders o ON o.erp_id = e."erpId" AND o.status = 'open',
+		SELECT o.id, l.sku, sum(l.units) FROM ` + received + ` 
+			JOIN orders o ON o.warehouse_id = $2 AND o.erp_id = e."erpId" AND o.status = 'open',
 			json_to_recordset(e.lines) AS l (sku text, units bigint)
 		GROUP BY o.id, l.sku ORDER BY o.id, l.sku
 		ON CONFLICT (order_id, sku_code) DO UPDATE SET ordered_units = excluded.ordered_units
@@ -205,12 +224,12 @@ func importOrders(ctx context.Context, tx pgx.Tx, orders []erp.Order) (added, al
 		RETURNING old.id IS NULL`,
 
 		`UPDATE order_lines n SET ordered_units = 0 FROM orders o, ` + received + `
-		WHERE n.order_id = o.id AND o.erp_id = e."erpId" AND n.ordered_units > 0 AND (o.status = 'cancelled' OR (
+		WHERE n.order_id = o.id AND o.warehouse_id = $2 AND o.erp_id = e."erpId" AND n.ordered_units > 0 AND (o.status = 'cancelled' OR (
 			o.status = 'open' AND NOT EXISTS (SELECT FROM json_to_recordset(e.lines) AS l (sku text) WHERE l.sku = n.sku_code)
 		))
 		RETURNING false`,
 	} {
-		new, changed, err := countChanges(tx.Query(ctx, change, orders))
+		new, changed, err := countChanges(tx.Query(ctx, change, orders, warehouseID))
 		if err != nil {
 			return 0, 0, err
 		}
@@ -220,10 +239,10 @@ func importOrders(ctx context.Context, tx pgx.Tx, orders []erp.Order) (added, al
 	_, err = tx.Exec(ctx, `
 		UPDATE order_lines n SET sku_id = m.id FROM orders o, (
 			SELECT code, (array_agg(id))[1] AS id FROM (
-				SELECT id, code, rank() OVER (PARTITION BY code ORDER BY active DESC) AS place FROM skus
+				SELECT id, code, rank() OVER (PARTITION BY code ORDER BY active DESC) AS place FROM skus WHERE warehouse_id = $1
 			) s WHERE place = 1 GROUP BY code HAVING count(*) = 1
 		) m
-		WHERE n.order_id = o.id AND o.status = 'open' AND n.sku_id IS NULL AND m.code = n.sku_code`)
+		WHERE n.order_id = o.id AND o.warehouse_id = $1 AND o.status = 'open' AND n.sku_id IS NULL AND m.code = n.sku_code`, warehouseID)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -290,7 +309,7 @@ func (s *server) StartSync(w http.ResponseWriter, r *http.Request, params api.St
 		if s.syncer.source == nil {
 			return nil, conflict("not_connected")
 		}
-		return openRun(ctx, tx)
+		return openRun(ctx, tx, currentSession(ctx).user.Warehouse.Id)
 	})
 	// After the commit, so the run can be found. If a wake-up is already waiting, that one is enough.
 	select {

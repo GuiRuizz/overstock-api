@@ -43,7 +43,7 @@ func hashToken(token string) []byte {
 }
 
 // authorize lets the request pass only for a signed-in user with one of the roles.
-func (s *server) authorize(roles []api.Role, next http.HandlerFunc) http.HandlerFunc {
+func (s *server) authorize(roles []api.AccountRole, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		current, err := s.authenticate(r)
 		if err != nil {
@@ -77,9 +77,9 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 	u := &current.user
 	err := s.db.QueryRow(r.Context(), `
 		UPDATE sessions s SET expires_at = now() + s.idle_timeout
-		FROM users u, warehouses w
-		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active
-		RETURNING u.id, u.username, u.display_name, u.role, w.id, w.name`, current.tokenHash).
+		FROM users u LEFT JOIN warehouses w ON w.id = u.warehouse_id
+		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active AND w.active IS NOT FALSE
+		RETURNING u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash).
 		Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return session{}, errUnauthenticated
@@ -87,39 +87,49 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 	return current, err
 }
 
-// checkPassword returns the stored hash if the user is active and the password is right.
-func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, username, password string) (string, error) {
+// companyOfUser selects the company w of a user. The superadmin has none, and gets an ID that matches no row.
+const companyOfUser = "coalesce(w.id, '00000000-0000-0000-0000-000000000000'), coalesce(w.name, 'Overstock')"
+
+type account struct {
+	passwordHash  string
+	role          api.AccountRole
+	companyActive bool
+}
+
+// checkPassword returns the account if the user is active and the password is right.
+func (s *server) checkPassword(w http.ResponseWriter, r *http.Request, username, password string) (found account, err error) {
 	// The slot comes first, so attempts are recorded, and kept in memory, no faster than hashes run.
 	release, err := takeArgonSlot(r.Context())
 	if err != nil {
-		return "", err
+		return account{}, err
 	}
 	defer release()
-	var passwordHash string
-	err = s.db.QueryRow(r.Context(), "SELECT password_hash FROM users WHERE username = $1 AND active", username).
-		Scan(&passwordHash)
+	err = s.db.QueryRow(r.Context(), `
+		SELECT u.password_hash, u.role, w.active IS NOT FALSE
+		FROM users u LEFT JOIN warehouses w ON w.id = u.warehouse_id WHERE u.username = $1 AND u.active`, username).
+		Scan(&found.passwordHash, &found.role, &found.companyActive)
 	known := !errors.Is(err, pgx.ErrNoRows)
 	if known && err != nil {
-		return "", err
+		return account{}, err
 	}
 	// After the lookup, because PostgreSQL refuses some names, and those would be recorded without a hash.
 	if wait := s.attempts.add(username, time.Now()); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		return "", problemError{Status: http.StatusTooManyRequests, Code: "rate_limited"}
+		return account{}, problemError{Status: http.StatusTooManyRequests, Code: "rate_limited"}
 	}
 	if !known {
 		// Take as long as for a real user, so the time does not tell which usernames exist.
-		passwordHash = s.dummyHash
+		found.passwordHash = s.dummyHash
 	}
-	correct, err := verifyPassword(passwordHash, password)
+	correct, err := verifyPassword(found.passwordHash, password)
 	if err != nil {
-		return "", err
+		return account{}, err
 	}
 	if !known || !correct {
-		return "", errUnauthenticated
+		return account{}, errUnauthenticated
 	}
 	s.attempts.clear(username)
-	return passwordHash, nil
+	return found, nil
 }
 
 func (s *server) Login(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +138,14 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	passwordHash, err := s.checkPassword(w, r, body.Username, body.Password)
+	found, err := s.checkPassword(w, r, body.Username, body.Password)
+	switch {
+	case err != nil:
+	case !found.companyActive:
+		err = problemError{Status: http.StatusForbidden, Code: "company_inactive"}
+	case found.role == api.AccountSuperadmin && body.Client == api.App:
+		err = problemError{Status: http.StatusForbidden, Code: "role_not_allowed"}
+	}
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -151,8 +168,9 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 			SELECT $3, id, $4::interval, now() + $4::interval FROM u
 			RETURNING expires_at
 		)
-		SELECT s.expires_at, u.id, u.username, u.display_name, u.role, w.id, w.name FROM s, u, warehouses w`,
-		body.Username, passwordHash, hashToken(token), idle).
+		SELECT s.expires_at, u.id, u.username, u.display_name, u.role, `+companyOfUser+`
+		FROM s, u LEFT JOIN warehouses w ON w.id = u.warehouse_id`,
+		body.Username, found.passwordHash, hashToken(token), idle).
 		Scan(&resp.ExpiresAt, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errUnauthenticated

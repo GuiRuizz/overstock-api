@@ -31,15 +31,15 @@ You need Go; the version in `go.mod` is downloaded if yours is older. Docker is 
    set -a; . ./.env; set +a
    ```
 
-4. Create the tables and the first administrator, then run the API on http://localhost:8090.
+4. Create the tables and the superadmin, then run the API on http://localhost:8090.
 
    ```sh
    go run ./cmd/overstock-api migrate
-   go run ./cmd/overstock-api create-admin ana "Ana Souza"
+   go run ./cmd/overstock-api superadmin ana "Ana Souza"
    go run ./cmd/overstock-api serve
    ```
 
-   `create-admin` asks for the password, which needs 10 characters or more. It works only while there is no active administrator; after that, administrators create users through the API. Use PowerShell or a Linux terminal: in Git Bash on Windows the password would be visible as you type.
+   `superadmin` asks for the password, which needs 10 characters or more. Sign in with it on the web to register a company with its first administrator. Run it again to replace the name and password of the superadmin. Use PowerShell or a Linux terminal: in Git Bash on Windows the password would be visible as you type.
 
 `/healthz` tells whether the process runs, and `/readyz` whether it reaches the database. The contract's operations are under `/api/v1`. Those not built yet answer 501 `not_implemented`.
 
@@ -81,13 +81,21 @@ A product that disappears from the source stays as it is. Only its `active` stat
 
 Picking works in volatile mode. In fixed mode, reading or picking an order answers 501 `not_implemented`.
 
+## Companies
+
+Each company is one row of `warehouses`, and every table refers to it. An administrator or stock staff only reaches the rows of their own company: every query must filter by `currentSession(ctx).user.Warehouse.Id`, and `TestCompaniesDoNotReachEachOther` must cover each new operation that takes an ID.
+
+There is one superadmin, who registers companies and answers their support messages, but cannot see what is inside a company. A deactivated company keeps its data, and nobody from it can sign in. Only a company that was never used can be deleted.
+
+The fake ERP gives the same products and orders to every company. A real ERP needs a connection for each one.
+
 ## Sign-in
 
 - The app sends `Authorization: Bearer <token>`. The web uses the `__Host-overstock_session` cookie, which browsers accept only over HTTPS or on `localhost`.
 - Serve the web and the API from the same address. In development, proxy `/api` from the web's dev server.
 - After 10 failed attempts for one username, sign-in with it is refused for up to 15 minutes.
 
-If the only administrator forgets the password, someone with access to the database can recover. Deactivate that user, then run `create-admin` with a **new** username:
+If the only administrator of a company forgets the password, someone with access to the database can recover. Deactivate that user, then run `create-admin "<company>" <username> "<display name>"` with a **new** username:
 
 ```sql
 BEGIN;
@@ -104,7 +112,7 @@ A new operation needs an entry in `allowedRoles` and, once it works, in `built`,
 
 | Path | Holds |
 |---|---|
-| `cmd/overstock-api` | The program: `serve`, `migrate` and `create-admin` |
+| `cmd/overstock-api` | The program: `serve`, `migrate`, `superadmin` and `create-admin` |
 | `cmd/dev-postgres` | PostgreSQL for development |
 | `docs` | The contract |
 | `internal/api` | Code generated from the contract. Do not edit |
