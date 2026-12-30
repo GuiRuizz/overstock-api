@@ -120,6 +120,30 @@ func (e ErpConnectionState) Valid() bool {
 	}
 }
 
+// Defines values for ErpProvider.
+const (
+	OracleFusion   ErpProvider = "oracle_fusion"
+	Protheus       ErpProvider = "protheus"
+	SapBusinessOne ErpProvider = "sap_business_one"
+	SapS4hana      ErpProvider = "sap_s4hana"
+)
+
+// Valid indicates whether the value is a known member of the ErpProvider enum.
+func (e ErpProvider) Valid() bool {
+	switch e {
+	case OracleFusion:
+		return true
+	case Protheus:
+		return true
+	case SapBusinessOne:
+		return true
+	case SapS4hana:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Feature.
 const (
 	FeatureBarcode Feature = "barcode"
@@ -586,13 +610,19 @@ type CurrentUser struct {
 
 // ErpConnection defines model for ErpConnection.
 type ErpConnection struct {
+	BaseUrl *string `json:"baseUrl"`
+	Company *string `json:"company"`
+
+	// HasWebhook Whether the ERP has an address to call.
+	HasWebhook           bool       `json:"hasWebhook"`
 	LastError            *SyncError `json:"lastError"`
 	LastSuccessfulSyncAt *time.Time `json:"lastSuccessfulSyncAt"`
 
-	// Provider The ERP in use, or null when none is set up. `fake` is made-up data (FR-31), and `lexos_hub`
-	// will follow. Others can be added, so clients must accept a value they do not know.
+	// Provider The ERP in use, or null when none is set up: one of `ErpProvider`, or `fake`, which is made-up
+	// data (FR-31). Others can be added, so clients must accept a value they do not know.
 	Provider      *string             `json:"provider"`
 	RunningSyncId *openapi_types.UUID `json:"runningSyncId"`
+	Site          *string             `json:"site"`
 
 	// State `action_required` means an administrator must connect again.
 	State ErpConnectionState `json:"state"`
@@ -600,6 +630,32 @@ type ErpConnection struct {
 
 // ErpConnectionState `action_required` means an administrator must connect again.
 type ErpConnectionState string
+
+// ErpConnectionInput | ERP | `company` | `site` | Credentials |
+// |---|---|---|---|
+// | `sap_business_one` | Database, required | Warehouse, or all of them | Username and password |
+// | `sap_s4hana` | Not used | Plant, required | Username and password, or `apiKey` |
+// | `protheus` | Company and branch, as in `tenantId`, required | Warehouse, required | Username and password |
+// | `oracle_fusion` | Not used | Inventory organization, required | Username and password |
+type ErpConnectionInput struct {
+	ApiKey *string `json:"apiKey,omitempty"`
+
+	// BaseUrl HTTPS address of the ERP, up to where its own paths start.
+	BaseUrl  string      `json:"baseUrl"`
+	Company  *string     `json:"company,omitempty"`
+	Password *string     `json:"password,omitempty"`
+	Provider ErpProvider `json:"provider"`
+	Site     *string     `json:"site,omitempty"`
+	Username *string     `json:"username,omitempty"`
+}
+
+// ErpProvider defines model for ErpProvider.
+type ErpProvider string
+
+// ErpWebhook defines model for ErpWebhook.
+type ErpWebhook struct {
+	Secret string `json:"secret"`
+}
 
 // Feature A part of the system that can be turned off for a company. The web has `orders`, `counts`, `moves`
 // and `history`. The app has `orders`, `counts` and `barcode`, which is reading codes with the camera.
@@ -1608,6 +1664,11 @@ type CreateUserParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// VerifyErpWebhookParams defines parameters for VerifyErpWebhook.
+type VerifyErpWebhookParams struct {
+	XB1WebhookToken *string `json:"X-B1-Webhook-Token,omitempty"`
+}
+
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
 
@@ -1646,6 +1707,9 @@ type CompleteCountJSONRequestBody = CountComplete
 
 // FinishCountLocationJSONRequestBody defines body for FinishCountLocation for application/json ContentType.
 type FinishCountLocationJSONRequestBody = FinishLocationRequest
+
+// ConnectErpJSONRequestBody defines body for ConnectErp for application/json ContentType.
+type ConnectErpJSONRequestBody = ErpConnectionInput
 
 // SetFloorSizeJSONRequestBody defines body for SetFloorSize for application/json ContentType.
 //
@@ -1777,15 +1841,24 @@ type ServerInterface interface {
 	// StreamEvents Live update stream
 	// (GET /events)
 	StreamEvents(w http.ResponseWriter, r *http.Request)
+	// DisconnectErp Disconnect the ERP
+	// (DELETE /integrations/erp)
+	DisconnectErp(w http.ResponseWriter, r *http.Request)
 	// GetErpConnection ERP connection state
 	// (GET /integrations/erp)
 	GetErpConnection(w http.ResponseWriter, r *http.Request)
+	// ConnectErp Connect an ERP
+	// (PUT /integrations/erp)
+	ConnectErp(w http.ResponseWriter, r *http.Request)
 	// StartSync Sync now
 	// (POST /integrations/erp/sync-runs)
 	StartSync(w http.ResponseWriter, r *http.Request, params StartSyncParams)
 	// GetSyncRun Progress and result of a sync
 	// (GET /integrations/erp/sync-runs/{syncRunId})
 	GetSyncRun(w http.ResponseWriter, r *http.Request, syncRunId openapi_types.UUID)
+	// CreateErpWebhook Create the address that the ERP calls
+	// (PUT /integrations/erp/webhook)
+	CreateErpWebhook(w http.ResponseWriter, r *http.Request)
 	// GetLayout Whole warehouse layout
 	// (GET /layout)
 	GetLayout(w http.ResponseWriter, r *http.Request, params GetLayoutParams)
@@ -1896,6 +1969,12 @@ type ServerInterface interface {
 	// UpdateUser Change name, role, active state or password
 	// (PATCH /users/{userId})
 	UpdateUser(w http.ResponseWriter, r *http.Request, userId UserId)
+	// VerifyErpWebhook Handshake of an ERP
+	// (GET /webhooks/erp/{secret})
+	VerifyErpWebhook(w http.ResponseWriter, r *http.Request, secret string, params VerifyErpWebhookParams)
+	// ReceiveErpWebhook Notice from an ERP that something changed
+	// (POST /webhooks/erp/{secret})
+	ReceiveErpWebhook(w http.ResponseWriter, r *http.Request, secret string)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -2939,11 +3018,39 @@ func (siw *ServerInterfaceWrapper) StreamEvents(w http.ResponseWriter, r *http.R
 	handler.ServeHTTP(w, r)
 }
 
+// DisconnectErp operation middleware
+func (siw *ServerInterfaceWrapper) DisconnectErp(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DisconnectErp(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetErpConnection operation middleware
 func (siw *ServerInterfaceWrapper) GetErpConnection(w http.ResponseWriter, r *http.Request) {
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetErpConnection(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ConnectErp operation middleware
+func (siw *ServerInterfaceWrapper) ConnectErp(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ConnectErp(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3015,6 +3122,20 @@ func (siw *ServerInterfaceWrapper) GetSyncRun(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetSyncRun(w, r, syncRunId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateErpWebhook operation middleware
+func (siw *ServerInterfaceWrapper) CreateErpWebhook(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateErpWebhook(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4510,6 +4631,82 @@ func (siw *ServerInterfaceWrapper) UpdateUser(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// VerifyErpWebhook operation middleware
+func (siw *ServerInterfaceWrapper) VerifyErpWebhook(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "secret" -------------
+	var secret string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "secret", r.PathValue("secret"), &secret, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "secret", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params VerifyErpWebhookParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "X-B1-Webhook-Token" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("X-B1-Webhook-Token")]; found {
+		var XB1WebhookToken string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "X-B1-Webhook-Token", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "X-B1-Webhook-Token", valueList[0], &XB1WebhookToken, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "X-B1-Webhook-Token", Err: err})
+			return
+		}
+
+		params.XB1WebhookToken = &XB1WebhookToken
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.VerifyErpWebhook(w, r, secret, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReceiveErpWebhook operation middleware
+func (siw *ServerInterfaceWrapper) ReceiveErpWebhook(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "secret" -------------
+	var secret string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "secret", r.PathValue("secret"), &secret, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "secret", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReceiveErpWebhook(w, r, secret)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -4692,7 +4889,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/counts/{countId}/cancel", wrapper.CancelCount)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/counts/{countId}/result", wrapper.GetCountResult)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/sync/status", wrapper.GetSyncStatus)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/integrations/erp", wrapper.DisconnectErp)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/erp", wrapper.GetErpConnection)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/integrations/erp", wrapper.ConnectErp)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/integrations/erp/webhook", wrapper.CreateErpWebhook)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/webhooks/erp/{secret}", wrapper.VerifyErpWebhook)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/webhooks/erp/{secret}", wrapper.ReceiveErpWebhook)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/integrations/erp/sync-runs", wrapper.StartSync)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/integrations/erp/sync-runs/{syncRunId}", wrapper.GetSyncRun)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/events", wrapper.StreamEvents)

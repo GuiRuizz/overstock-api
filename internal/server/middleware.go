@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -61,7 +62,11 @@ func logRequests(next http.Handler) http.Handler {
 					slog.ErrorContext(r.Context(), "request failed", "request_id", id, "error", err)
 				}
 			}
-			slog.InfoContext(r.Context(), "request", "request_id", id, "method", r.Method, "path", r.URL.Path,
+			path := r.URL.Path
+			if strings.HasPrefix(path, webhookPath) {
+				path = webhookPath + "{secret}"
+			}
+			slog.InfoContext(r.Context(), "request", "request_id", id, "method", r.Method, "path", path,
 				"status", rec.status, "duration_ms", time.Since(start).Milliseconds())
 		}()
 		next.ServeHTTP(rec, r)

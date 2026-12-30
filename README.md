@@ -75,9 +75,26 @@ npx @redocly/cli@2.99.0 lint docs/openapi.yaml
 
 ## Products, stock figures and orders
 
-They come only from the ERP, every `SYNC_INTERVAL` and on demand. There is no adapter for a real ERP yet (Lexos Hub is the first one planned), so a fake reads them from the file in `ERP_FAKE_FILE`. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. The fake is made up and says nothing about how a real ERP works.
+They come only from the ERP, every `SYNC_INTERVAL`, on demand and when the ERP calls the webhook. An administrator connects the ERP of the company on the web, under Configurações. Nothing is ever written to the ERP.
 
-A product that disappears from the source stays as it is. Only its `active` state marks it as inactive. An order that disappears stays too; `"cancelled": true` cancels it. Orders that were already picked never change.
+| ERP | How it is read | Orders that are ready to pick |
+|---|---|---|
+| SAP Business One | Service Layer, version 2 | Approved, with something left to deliver |
+| SAP S/4HANA | `API_PRODUCT_SRV`, `API_MATERIAL_STOCK_SRV`, `API_SALES_ORDER_SRV` | Lines of the plant without a delivery, in orders without a delivery block |
+| TOTVS Protheus | `genericQuery` on SB1, SB2 and SC9 | Released by credit and stock, and not invoiced |
+| Oracle Fusion Cloud | `itemsV2`, `inventoryOnhandBalances`, `salesOrdersForOrderHub` | Lines in `AWAIT_SHIP` |
+
+**These adapters follow the public documentation and were tested only against servers that imitate it.** Try each one on a real ERP before a customer depends on it. Lexos Hub has no adapter, because its documentation is only open to registered developers.
+
+- An order with a line that is not in whole units of the product stays out, and the log says how many did.
+- An order that is no longer ready in the ERP is cancelled here. If it comes back, it is a new order. Orders that were already picked never change.
+- When the ERP, its address or its company changes, products with the same SKU code stay the same product, with their places. The others become inactive, and open orders are cancelled.
+- The API only connects to public addresses, over HTTPS with a valid certificate.
+- The credentials are encrypted with `ERP_CREDENTIALS_KEY`, which must not be kept with the database. Without the key, no ERP can be connected. If it is lost or replaced, every company must connect again.
+
+Companies that connected no ERP get the data of the file in `ERP_FAKE_FILE`, if it is set. Edit a copy of [`internal/erp/sample.json`](internal/erp/sample.json) to simulate a change, or set `"unavailable": true` to simulate an outage. Do not set it in production. In the fake, an order that disappears stays as it is, and `"cancelled": true` cancels it.
+
+A product that disappears from the source stays as it is. Only its `active` state marks it as inactive.
 
 In fixed mode, starting an order reserves its units (`reservations`). A reservation belongs to the picking session: it ends when the order is completed, released or cancelled, and stops counting 2 hours after the last change.
 
@@ -87,7 +104,7 @@ Each company is one row of `warehouses`, and every table refers to it. An admini
 
 There is one superadmin, who registers companies, manages their users and answers their support messages, but cannot see the stock, orders or counts of a company. A deactivated company keeps its data, and nobody from it can sign in. Only a company that was never used can be deleted.
 
-The fake ERP gives the same products and orders to every company. A real ERP needs a connection for each one.
+The fake ERP gives the same products and orders to every company that connected no ERP.
 
 ## Photos
 
@@ -125,7 +142,7 @@ A new operation needs an entry in `allowedRoles` and, once it works, in `built`,
 | `cmd/dev-postgres` | PostgreSQL for development |
 | `docs` | The contract, and the [system design](docs/architecture/README.md) today and for growth, and [screenshots](docs/screenshots/README.md) |
 | `internal/api` | Code generated from the contract. Do not edit |
-| `internal/erp` | The interface to the ERP, and the fake |
+| `internal/erp` | The interface to the ERPs, their adapters, and the fake |
 | `internal/photos` | The storage of the photos |
 | `internal/server` | HTTP handlers and rules |
 | `internal/devdb` | PostgreSQL for development and tests |

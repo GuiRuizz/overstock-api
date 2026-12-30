@@ -28,9 +28,9 @@ func resetWarehouse(t *testing.T) {
 	// Not t.Context(), which has ended when a test cleans up.
 	_, err := ownerDB.Exec(context.Background(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
-		TRUNCATE stock_movements, sync_runs, picks, reservations, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
+		TRUNCATE stock_movements, erp_connections, sync_runs, picks, reservations, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
-		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1;
+		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1, erp_source = NULL;
 		INSERT INTO rooms (warehouse_id, name) SELECT id, 'Sala principal' FROM warehouses`)
 	if err != nil {
 		t.Fatal(err)
