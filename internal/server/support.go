@@ -95,3 +95,52 @@ func (s *server) ListCompanySupportMessages(w http.ResponseWriter, r *http.Reque
 func (s *server) AnswerCompany(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.AnswerCompanyParams) {
 	s.sendMessage(w, r, id, params.IdempotencyKey)
 }
+
+// markRead remembers how far the current user has read a conversation. It never moves back.
+func (s *server) markRead(w http.ResponseWriter, r *http.Request, warehouseID uuid.UUID) {
+	var body api.SupportRead
+	if err := readJSON(r, &body); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `
+		INSERT INTO support_reads (user_id, warehouse_id, last_read_id)
+		SELECT $1, warehouse_id, id FROM support_messages WHERE warehouse_id = $2 AND id = $3
+		ON CONFLICT (user_id, warehouse_id) DO UPDATE
+			SET last_read_id = greatest(support_reads.last_read_id, excluded.last_read_id)`,
+		currentSession(r.Context()).user.Id, warehouseID, body.LastMessageId)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = errNotFound
+	}
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) MarkSupportRead(w http.ResponseWriter, r *http.Request) {
+	s.markRead(w, r, currentSession(r.Context()).user.Warehouse.Id)
+}
+
+func (s *server) MarkCompanySupportRead(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	s.markRead(w, r, id)
+}
+
+// CountUnreadSupport counts what the other side wrote. An administrator starts with what came after
+// their account, not with all the history of the company.
+func (s *server) CountUnreadSupport(w http.ResponseWriter, r *http.Request) {
+	var unread api.SupportUnread
+	err := s.db.QueryRow(r.Context(), `
+		SELECT count(*) FROM users me
+			JOIN support_messages m ON me.role = 'superadmin' OR (m.warehouse_id = me.warehouse_id AND m.sent_at > me.created_at)
+			JOIN users author ON author.id = m.author_id AND (author.role = 'superadmin') <> (me.role = 'superadmin')
+			LEFT JOIN support_reads r ON r.user_id = me.id AND r.warehouse_id = m.warehouse_id
+		WHERE me.id = $1 AND (r.last_read_id IS NULL OR m.id > r.last_read_id)`,
+		currentSession(r.Context()).user.Id).Scan(&unread.Count)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, unread)
+}

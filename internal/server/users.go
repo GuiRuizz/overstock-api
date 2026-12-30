@@ -14,23 +14,23 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
-const userColumns = "id, username, display_name, role, active, version"
+const userColumns = "id, username, display_name, role, active, version, created_at"
 
 func scanUser(row pgx.CollectableRow) (u api.User, err error) {
-	err = row.Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Active, &u.Version)
+	err = row.Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Active, &u.Version, &u.CreatedAt)
 	return u, err
 }
 
-func (s *server) ListUsers(w http.ResponseWriter, r *http.Request, params api.ListUsersParams) {
-	limit := pageLimit(params.Limit)
-	after, err := decodeCursor(params.Cursor)
+func (s *server) listUsers(w http.ResponseWriter, r *http.Request, warehouseID uuid.UUID, limitParam *int, cursor *string) {
+	limit := pageLimit(limitParam)
+	after, err := decodeCursor(cursor)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
 	rows, _ := s.db.Query(r.Context(),
 		"SELECT "+userColumns+" FROM users WHERE warehouse_id = $1 AND username > $2 ORDER BY username LIMIT $3",
-		currentSession(r.Context()).user.Warehouse.Id, after, limit+1)
+		warehouseID, after, limit+1)
 	users, err := pgx.CollectRows(rows, scanUser)
 	if err != nil {
 		writeError(w, r, err)
@@ -40,19 +40,23 @@ func (s *server) ListUsers(w http.ResponseWriter, r *http.Request, params api.Li
 	writeJSON(w, http.StatusOK, api.UserPage{Items: items, NextCursor: next})
 }
 
-func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.CreateUserParams) {
+// createUser takes the name of the operation to tell apart requests that reuse a key.
+func (s *server) createUser(w http.ResponseWriter, r *http.Request, warehouseID, key uuid.UUID, operation string) {
 	var body api.UserCreate
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	requestHash, passwordHash, err := hashNewUser(r.Context(), "createUser", body, params.IdempotencyKey, body.Password)
+	requestHash, passwordHash, err := hashNewUser(r.Context(), operation, body, key, body.Password)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	s.idempotent(w, r, params.IdempotencyKey, requestHash, http.StatusCreated, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		user, err := insertUser(ctx, tx, currentSession(ctx).user.Warehouse.Id, body, passwordHash)
+	s.idempotent(w, r, key, requestHash, http.StatusCreated, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		if _, err := readCompany(ctx, tx, warehouseID); err != nil {
+			return nil, err
+		}
+		user, err := insertUser(ctx, tx, warehouseID, body, passwordHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, conflict("username_taken")
 		}
@@ -84,7 +88,7 @@ func insertUser(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID, u api.Use
 	return pgx.CollectExactlyOneRow(rows, scanUser)
 }
 
-func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.UUID) {
+func (s *server) updateUser(w http.ResponseWriter, r *http.Request, warehouseID, userID uuid.UUID) {
 	var body api.UserUpdate
 	if err := readJSON(r, &body); err != nil {
 		writeError(w, r, err)
@@ -108,7 +112,7 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		// Locking every active administrator of the company stops two requests from removing the last two at once.
 		rows, _ := tx.Query(ctx, "SELECT "+userColumns+` FROM users
 			WHERE warehouse_id = $2 AND (id = $1 OR (role = 'admin' AND active)) ORDER BY id FOR UPDATE`,
-			userID, currentSession(ctx).user.Warehouse.Id)
+			userID, warehouseID)
 		locked, err := pgx.CollectRows(rows, scanUser)
 		if err != nil {
 			return err
@@ -151,6 +155,34 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *server) ListUsers(w http.ResponseWriter, r *http.Request, params api.ListUsersParams) {
+	s.listUsers(w, r, currentSession(r.Context()).user.Warehouse.Id, params.Limit, params.Cursor)
+}
+
+func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.CreateUserParams) {
+	s.createUser(w, r, currentSession(r.Context()).user.Warehouse.Id, params.IdempotencyKey, "createUser")
+}
+
+func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.UUID) {
+	s.updateUser(w, r, currentSession(r.Context()).user.Warehouse.Id, userID)
+}
+
+func (s *server) ListCompanyUsers(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.ListCompanyUsersParams) {
+	if _, err := readCompany(r.Context(), s.db, id); err != nil {
+		writeError(w, r, err)
+		return
+	}
+	s.listUsers(w, r, id, params.Limit, params.Cursor)
+}
+
+func (s *server) CreateCompanyUser(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.CreateCompanyUserParams) {
+	s.createUser(w, r, id, params.IdempotencyKey, "createUser in "+id.String())
+}
+
+func (s *server) UpdateCompanyUser(w http.ResponseWriter, r *http.Request, id, userID uuid.UUID) {
+	s.updateUser(w, r, id, userID)
 }
 
 // CreateAdmin adds an administrator to a company, only while it has no active one.

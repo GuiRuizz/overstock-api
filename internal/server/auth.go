@@ -58,6 +58,10 @@ func (s *server) authorize(roles []api.AccountRole, next http.HandlerFunc) http.
 	}
 }
 
+// unreadPath is asked for again and again by an open page. If that moved the expiry, a session that
+// nobody uses would never end.
+const unreadPath = basePath + "/support-messages/unread"
+
 // authenticate finds the session of the request and moves its expiry forward.
 func (s *server) authenticate(r *http.Request) (session, error) {
 	var token string
@@ -76,10 +80,10 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 	current := session{tokenHash: hashToken(token)}
 	u := &current.user
 	err := s.db.QueryRow(r.Context(), `
-		UPDATE sessions s SET expires_at = now() + s.idle_timeout
+		UPDATE sessions s SET expires_at = CASE WHEN $2 THEN now() + s.idle_timeout ELSE s.expires_at END
 		FROM users u LEFT JOIN warehouses w ON w.id = u.warehouse_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active AND w.active IS NOT FALSE
-		RETURNING u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash).
+		RETURNING u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash, r.URL.Path != unreadPath).
 		Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return session{}, errUnauthenticated

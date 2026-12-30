@@ -403,7 +403,10 @@ type Company struct {
 	Id            openapi_types.UUID `json:"id"`
 	LastMessageAt *time.Time         `json:"lastMessageAt"`
 	Name          string             `json:"name"`
-	Version       int                `json:"version"`
+
+	// UnreadMessages Messages from the company that the superadmin has not read.
+	UnreadMessages int `json:"unreadMessages"`
+	Version        int `json:"version"`
 }
 
 // CompanyCreate defines model for CompanyCreate.
@@ -1130,6 +1133,17 @@ type SupportMessagePage struct {
 	NextCursor *string          `json:"nextCursor"`
 }
 
+// SupportRead defines model for SupportRead.
+type SupportRead struct {
+	// LastMessageId The newest message on the screen.
+	LastMessageId openapi_types.UUID `json:"lastMessageId"`
+}
+
+// SupportUnread defines model for SupportUnread.
+type SupportUnread struct {
+	Count int `json:"count"`
+}
+
 // SyncError defines model for SyncError.
 type SyncError struct {
 	// Code Overstock code: source_unavailable, needs_administrator, invalid_data, interrupted or internal. New codes can appear.
@@ -1168,6 +1182,7 @@ type SyncStatus struct {
 // User defines model for User.
 type User struct {
 	Active      bool               `json:"active"`
+	CreatedAt   time.Time          `json:"createdAt"`
 	DisplayName string             `json:"displayName"`
 	Id          openapi_types.UUID `json:"id"`
 
@@ -1311,6 +1326,20 @@ type ListCompanySupportMessagesParams struct {
 
 // AnswerCompanyParams defines parameters for AnswerCompany.
 type AnswerCompanyParams struct {
+	// IdempotencyKey A new UUID per user action, reused when that action is retried.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListCompanyUsersParams defines parameters for ListCompanyUsers.
+type ListCompanyUsersParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor `nextCursor` of the previous page.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// CreateCompanyUserParams defines parameters for CreateCompanyUser.
+type CreateCompanyUserParams struct {
 	// IdempotencyKey A new UUID per user action, reused when that action is retried.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
@@ -1551,6 +1580,15 @@ type UpdateCompanyJSONRequestBody = CompanyUpdate
 // AnswerCompanyJSONRequestBody defines body for AnswerCompany for application/json ContentType.
 type AnswerCompanyJSONRequestBody = SupportMessageInput
 
+// MarkCompanySupportReadJSONRequestBody defines body for MarkCompanySupportRead for application/json ContentType.
+type MarkCompanySupportReadJSONRequestBody = SupportRead
+
+// CreateCompanyUserJSONRequestBody defines body for CreateCompanyUser for application/json ContentType.
+type CreateCompanyUserJSONRequestBody = UserCreate
+
+// UpdateCompanyUserJSONRequestBody defines body for UpdateCompanyUser for application/json ContentType.
+type UpdateCompanyUserJSONRequestBody = UserUpdate
+
 // SetCompanyPhotoJSONRequestBody defines body for SetCompanyPhoto for application/json ContentType.
 type SetCompanyPhotoJSONRequestBody = PhotoInput
 
@@ -1601,6 +1639,9 @@ type UpdateStockSettingsJSONRequestBody = StockSettingsUpdate
 // AskSupportJSONRequestBody defines body for AskSupport for application/json ContentType.
 type AskSupportJSONRequestBody = SupportMessageInput
 
+// MarkSupportReadJSONRequestBody defines body for MarkSupportRead for application/json ContentType.
+type MarkSupportReadJSONRequestBody = SupportRead
+
 // CreateUserJSONRequestBody defines body for CreateUser for application/json ContentType.
 type CreateUserJSONRequestBody = UserCreate
 
@@ -1642,6 +1683,18 @@ type ServerInterface interface {
 	// AnswerCompany Send a message to a company
 	// (POST /companies/{companyId}/support-messages)
 	AnswerCompany(w http.ResponseWriter, r *http.Request, companyId CompanyId, params AnswerCompanyParams)
+	// MarkCompanySupportRead Remember how far the current user has read
+	// (PUT /companies/{companyId}/support-messages/read)
+	MarkCompanySupportRead(w http.ResponseWriter, r *http.Request, companyId CompanyId)
+	// ListCompanyUsers List the users of a company
+	// (GET /companies/{companyId}/users)
+	ListCompanyUsers(w http.ResponseWriter, r *http.Request, companyId CompanyId, params ListCompanyUsersParams)
+	// CreateCompanyUser Create a user in a company
+	// (POST /companies/{companyId}/users)
+	CreateCompanyUser(w http.ResponseWriter, r *http.Request, companyId CompanyId, params CreateCompanyUserParams)
+	// UpdateCompanyUser Change a user of a company
+	// (PATCH /companies/{companyId}/users/{userId})
+	UpdateCompanyUser(w http.ResponseWriter, r *http.Request, companyId CompanyId, userId UserId)
 	// RemoveCompanyPhoto Remove the photo of the own company
 	// (DELETE /company/photo)
 	RemoveCompanyPhoto(w http.ResponseWriter, r *http.Request)
@@ -1779,6 +1832,12 @@ type ServerInterface interface {
 	// AskSupport Send a message to support
 	// (POST /support-messages)
 	AskSupport(w http.ResponseWriter, r *http.Request, params AskSupportParams)
+	// MarkSupportRead Remember how far the current user has read
+	// (PUT /support-messages/read)
+	MarkSupportRead(w http.ResponseWriter, r *http.Request)
+	// CountUnreadSupport How many messages the current user has not read
+	// (GET /support-messages/unread)
+	CountUnreadSupport(w http.ResponseWriter, r *http.Request)
 	// GetSyncStatus Age of the imported data
 	// (GET /sync/status)
 	GetSyncStatus(w http.ResponseWriter, r *http.Request)
@@ -2202,6 +2261,176 @@ func (siw *ServerInterfaceWrapper) AnswerCompany(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AnswerCompany(w, r, companyId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// MarkCompanySupportRead operation middleware
+func (siw *ServerInterfaceWrapper) MarkCompanySupportRead(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "companyId" -------------
+	var companyId CompanyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "companyId", r.PathValue("companyId"), &companyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "companyId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.MarkCompanySupportRead(w, r, companyId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListCompanyUsers operation middleware
+func (siw *ServerInterfaceWrapper) ListCompanyUsers(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "companyId" -------------
+	var companyId CompanyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "companyId", r.PathValue("companyId"), &companyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "companyId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListCompanyUsersParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListCompanyUsers(w, r, companyId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateCompanyUser operation middleware
+func (siw *ServerInterfaceWrapper) CreateCompanyUser(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "companyId" -------------
+	var companyId CompanyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "companyId", r.PathValue("companyId"), &companyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "companyId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateCompanyUserParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: "uuid"})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateCompanyUser(w, r, companyId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateCompanyUser operation middleware
+func (siw *ServerInterfaceWrapper) UpdateCompanyUser(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "companyId" -------------
+	var companyId CompanyId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "companyId", r.PathValue("companyId"), &companyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "companyId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "userId" -------------
+	var userId UserId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "userId", r.PathValue("userId"), &userId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "userId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateCompanyUser(w, r, companyId, userId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4076,6 +4305,34 @@ func (siw *ServerInterfaceWrapper) AskSupport(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// MarkSupportRead operation middleware
+func (siw *ServerInterfaceWrapper) MarkSupportRead(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.MarkSupportRead(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CountUnreadSupport operation middleware
+func (siw *ServerInterfaceWrapper) CountUnreadSupport(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CountUnreadSupport(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetSyncStatus operation middleware
 func (siw *ServerInterfaceWrapper) GetSyncStatus(w http.ResponseWriter, r *http.Request) {
 
@@ -4342,6 +4599,12 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/companies/{companyId}/support-messages", wrapper.AnswerCompany)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support-messages", wrapper.ListSupportMessages)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/support-messages", wrapper.AskSupport)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/companies/{companyId}/users", wrapper.ListCompanyUsers)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/companies/{companyId}/users", wrapper.CreateCompanyUser)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/companies/{companyId}/users/{userId}", wrapper.UpdateCompanyUser)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/companies/{companyId}/support-messages/read", wrapper.MarkCompanySupportRead)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/support-messages/read", wrapper.MarkSupportRead)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support-messages/unread", wrapper.CountUnreadSupport)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/company/photo", wrapper.RemoveCompanyPhoto)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/company/photo", wrapper.SetCompanyPhoto)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/photos/{photoId}", wrapper.GetPhoto)
