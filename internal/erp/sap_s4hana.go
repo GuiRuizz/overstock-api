@@ -24,15 +24,11 @@ type s4Product struct {
 	} `json:"to_Description"`
 }
 
-type s4Order struct {
-	SalesOrder, DeliveryBlockReason string
-	Items                           struct {
-		Results []struct {
-			Material, ProductionPlant, DeliveryStatus, SalesDocumentRjcnReason string
-			RequestedQuantity                                                  float64 `json:",string"`
-			RequestedQuantityUnit                                              string
-		}
-	} `json:"to_Item"`
+type s4Line struct {
+	SalesOrder, SalesOrderItem, Material string
+	RequestedQuantity                    float64 `json:",string"`
+	RequestedQuantityUnit                string
+	Order                                struct{ DeliveryBlockReason string } `json:"to_SalesOrder"`
 }
 
 func (s *s4hana) list(ctx context.Context, entity string, query url.Values, into any) error {
@@ -129,26 +125,30 @@ func (s *s4hana) Stock(ctx context.Context) ([]Stock, error) {
 
 // Orders returns the orders that are not blocked, with the lines of the plant that have no delivery yet.
 // What is left of a line that was delivered in part is not in this service, so that line stays out.
+// It reads lines and not orders, because only lines can be filtered by plant and delivery status. A
+// company keeps far more orders than it has to pick.
 func (s *s4hana) Orders(ctx context.Context) ([]Order, error) {
 	if err := s.load(ctx); err != nil {
 		return nil, err
 	}
-	orders, err := readAll(&s.conn, func(after string) ([]s4Order, error) {
-		filter := "OverallSDProcessStatus ne 'C'"
-		if after != "" {
-			filter += " and SalesOrder gt " + quote(after)
+	type key struct{ order, item string }
+	lines, err := readAll(&s.conn, func(after key) ([]s4Line, error) {
+		// An empty delivery status is for lines that are never delivered, such as services.
+		filter := "ProductionPlant eq " + quote(s.Site) + " and DeliveryStatus eq 'A' and SalesDocumentRjcnReason eq ''"
+		if after != (key{}) {
+			order := quote(after.order)
+			filter += " and (SalesOrder gt " + order + " or (SalesOrder eq " + order + " and SalesOrderItem gt " + quote(after.item) + "))"
 		}
-		var page struct{ D struct{ Results []s4Order } }
-		err := s.list(ctx, "API_SALES_ORDER_SRV/A_SalesOrder", url.Values{
-			"$select": {"SalesOrder,DeliveryBlockReason,to_Item/Material,to_Item/ProductionPlant,to_Item/DeliveryStatus," +
-				"to_Item/SalesDocumentRjcnReason,to_Item/RequestedQuantity,to_Item/RequestedQuantityUnit"},
-			"$expand":  {"to_Item"},
+		var page struct{ D struct{ Results []s4Line } }
+		err := s.list(ctx, "API_SALES_ORDER_SRV/A_SalesOrderItem", url.Values{
+			"$select":  {"SalesOrder,SalesOrderItem,Material,RequestedQuantity,RequestedQuantityUnit,to_SalesOrder/DeliveryBlockReason"},
+			"$expand":  {"to_SalesOrder"},
 			"$filter":  {filter},
-			"$orderby": {"SalesOrder"},
-			"$top":     {"100"},
+			"$orderby": {"SalesOrder,SalesOrderItem"},
+			"$top":     {"500"},
 		}, &page)
 		return page.D.Results, err
-	}, func(o s4Order) string { return o.SalesOrder })
+	}, func(l s4Line) key { return key{l.SalesOrder, l.SalesOrderItem} })
 	if err != nil {
 		return nil, err
 	}
@@ -157,16 +157,9 @@ func (s *s4hana) Orders(ctx context.Context) ([]Order, error) {
 		unit[p.Product] = p.BaseUnit
 	}
 	var list orderList
-	for _, o := range orders {
-		if o.DeliveryBlockReason != "" {
-			continue
-		}
-		for _, i := range o.Items.Results {
-			// An empty delivery status is for lines that are never delivered, such as services.
-			if i.DeliveryStatus != "A" || i.SalesDocumentRjcnReason != "" || i.ProductionPlant != s.Site {
-				continue
-			}
-			list.add(o.SalesOrder, o.SalesOrder, i.Material, i.RequestedQuantity, i.RequestedQuantityUnit == unit[i.Material])
+	for _, l := range lines {
+		if l.Order.DeliveryBlockReason == "" {
+			list.add(l.SalesOrder, l.SalesOrder, l.Material, l.RequestedQuantity, l.RequestedQuantityUnit == unit[l.Material])
 		}
 	}
 	return list.finish(ctx, s.Provider), nil

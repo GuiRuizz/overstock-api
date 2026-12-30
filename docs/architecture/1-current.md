@@ -30,7 +30,7 @@ Nothing is deployed yet. The API, PostgreSQL and MinIO run on a development PC, 
 ## Not built yet
 
 - Live updates (`GET /events`). Screens reload, and the support pages of the web ask again every 15 or 30 seconds.
-- A test of the ERP adapters on real ERPs, and an adapter for Lexos Hub.
+- A test of the SAP Business One, Protheus and Oracle adapters on real ERPs, and an adapter for Lexos Hub.
 - Metrics, alarms, backups and any production environment.
 
 ## What limits growth
@@ -39,7 +39,7 @@ Found by reading the code. None of it has been load tested.
 
 | Limit | Where | Effect |
 |---|---|---|
-| Companies sync one after the other, and each sync imports everything | `internal/server/sync.go` | With 300 companies, each sync must average less than 1 second to finish in 5 minutes. One slow ERP can hold the others for 2 minutes |
+| Each sync reads everything from the ERP, and all companies sync at the same time | `internal/server/sync.go` | The memory grows with the number of companies and products. A sync that takes more than 20 minutes fails |
 | At start, the sync marks every open run as failed | `internal/server/sync.go` | A second process would break the runs of the first |
 | Sign-in attempts are kept in memory | `internal/server/attempts.go` | Each process would count on its own, and a restart clears them |
 | Nearly every signed-in request updates its session row | `internal/server/auth.go` | One database write for each read |

@@ -8,12 +8,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-// These servers answer as the documentation of each ERP shows. No adapter was tried on a real ERP yet.
+// These servers answer as the documentation of each ERP shows. Only S/4HANA was also tried on a real
+// one, the public test system of SAP.
+func TestMain(m *testing.M) {
+	retryAfter = []time.Duration{0, 0}
+	os.Exit(m.Run())
+}
+
 func start(t *testing.T, s Settings, handler http.HandlerFunc) (Settings, *http.Client) {
 	t.Helper()
 	server := httptest.NewTLSServer(handler)
@@ -149,20 +157,20 @@ func TestSAPS4HANA(t *testing.T) {
 					{"Material": "TG11", "InventorySpecialStockType": "", "MatlWrhsStkQtyInMatlBaseUnit": "10"},
 					{"Material": "TG11", "InventorySpecialStockType": "", "MatlWrhsStkQtyInMatlBaseUnit": "2.500"},
 					{"Material": "TG11", "InventorySpecialStockType": "K", "MatlWrhsStkQtyInMatlBaseUnit": "100"}]}}`)
-			case "API_SALES_ORDER_SRV/A_SalesOrder":
-				if strings.Contains(filter, "SalesOrder gt '4'") {
+			case "API_SALES_ORDER_SRV/A_SalesOrderItem":
+				const open = "ProductionPlant eq '1010' and DeliveryStatus eq 'A' and SalesDocumentRjcnReason eq ''"
+				if filter != open {
+					if filter != open+" and (SalesOrder gt '4' or (SalesOrder eq '4' and SalesOrderItem gt '10'))" {
+						t.Errorf("order filter = %q", filter)
+					}
 					io.WriteString(w, `{"d": {"results": []}}`)
 					return
 				}
-				line := func(status, reason, plant, unit string) string {
-					return `{"Material": "TG11", "ProductionPlant": "` + plant + `", "DeliveryStatus": "` + status + `", "SalesDocumentRjcnReason": "` + reason +
-						`", "RequestedQuantity": "3", "RequestedQuantityUnit": "` + unit + `"}`
-				}
 				io.WriteString(w, `{"d": {"results": [
-					{"SalesOrder": "1", "DeliveryBlockReason": "", "to_Item": {"results": [`+
-					line("A", "", "1010", "PC")+","+line("C", "", "1010", "PC")+","+line("", "", "1010", "PC")+","+line("A", "50", "1010", "PC")+","+line("A", "", "1710", "PC")+`]}},
-					{"SalesOrder": "2", "DeliveryBlockReason": "01", "to_Item": {"results": [`+line("A", "", "1010", "PC")+`]}},
-					{"SalesOrder": "4", "DeliveryBlockReason": "", "to_Item": {"results": [`+line("A", "", "1010", "KAR")+`]}}]}}`)
+					{"SalesOrder": "1", "SalesOrderItem": "10", "Material": "TG11", "RequestedQuantity": "3", "RequestedQuantityUnit": "PC", "to_SalesOrder": {"DeliveryBlockReason": ""}},
+					{"SalesOrder": "1", "SalesOrderItem": "20", "Material": "TG11", "RequestedQuantity": "2", "RequestedQuantityUnit": "PC", "to_SalesOrder": {"DeliveryBlockReason": ""}},
+					{"SalesOrder": "2", "SalesOrderItem": "10", "Material": "TG11", "RequestedQuantity": "3", "RequestedQuantityUnit": "PC", "to_SalesOrder": {"DeliveryBlockReason": "01"}},
+					{"SalesOrder": "4", "SalesOrderItem": "10", "Material": "TG11", "RequestedQuantity": "3", "RequestedQuantityUnit": "KAR", "to_SalesOrder": {"DeliveryBlockReason": ""}}]}}`)
 			default:
 				t.Errorf("unexpected %s", r.URL.Path)
 			}
@@ -171,7 +179,7 @@ func TestSAPS4HANA(t *testing.T) {
 		{"erpId":"TG11","sku":"TG11","name":"Calça","barcode":"789","photoUrl":null,"active":true},
 		{"erpId":"TG12","sku":"TG12","name":"TG12","barcode":null,"photoUrl":null,"active":false}],
 		[{"erpId":"TG11","units":12}],
-		[{"erpId":"1","number":"1","cancelled":false,"lines":[{"sku":"TG11","units":3}]}]]`)
+		[{"erpId":"1","number":"1","cancelled":false,"lines":[{"sku":"TG11","units":3},{"sku":"TG11","units":2}]}]]`)
 }
 
 func TestProtheus(t *testing.T) {
@@ -267,6 +275,41 @@ func TestOracleFusion(t *testing.T) {
 		{"erpId":"300100176698434","sku":"AS2","name":"Camisa","barcode":null,"photoUrl":null,"active":false}],
 		[{"erpId":"300100176698433","units":25}],
 		[{"erpId":"11","number":"404087","cancelled":false,"lines":[{"sku":"AS1","units":2}]}]]`)
+}
+
+func TestTriesAgainWhenTheERPFails(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		failures, requests int
+		check, works       bool
+	}{
+		{"one failure", 1, 3, false, true}, // the third one asks for the next page
+		{"it stays down", 9, 3, false, false},
+		{"a person waits", 1, 1, true, false},
+	} {
+		requests := 0
+		s, client := start(t, Settings{Provider: OracleFusion, Site: "M1", Credentials: Credentials{Username: "u", Password: "p"}},
+			func(w http.ResponseWriter, r *http.Request) {
+				switch requests++; {
+				case requests <= c.failures:
+					w.WriteHeader(500)
+				case strings.Contains(r.FormValue("q"), "ItemId>5"):
+					io.WriteString(w, `{"items": []}`)
+				default:
+					io.WriteString(w, `{"items": [{"ItemId": 5, "ItemNumber": "A"}]}`)
+				}
+			})
+		source, err := New(s, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.check {
+			source.(interface{ onlyFirstPage() }).onlyFirstPage()
+		}
+		if _, err = source.Products(t.Context()); (err == nil) != c.works || requests != c.requests {
+			t.Errorf("%s: %v after %d requests", c.name, err, requests)
+		}
+	}
 }
 
 func TestFailuresOfAnERP(t *testing.T) {

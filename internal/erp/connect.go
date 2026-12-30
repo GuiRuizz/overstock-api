@@ -173,8 +173,31 @@ type conn struct {
 
 func (c *conn) onlyFirstPage() { c.firstPage = true }
 
-// do sends a request and reads the JSON answer. Its errors hold no address, query or body.
+// retryAfter is how long to wait before each new try. One failed page would waste a long sync.
+var retryAfter = []time.Duration{2 * time.Second, 10 * time.Second}
+
+// do sends a request and reads the JSON answer. Its errors hold no address, query or body. Reading is
+// tried again when the ERP fails, except during a check, because a person waits for that one.
 func (c *conn) do(ctx context.Context, method, path string, query url.Values, header http.Header, body io.Reader, into any) (*http.Response, error) {
+	res, err := c.try(ctx, method, path, query, header, body, into)
+	if method != "GET" || c.firstPage {
+		return res, err
+	}
+	for _, wait := range retryAfter {
+		if !errors.Is(err, ErrUnavailable) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return res, err
+		case <-time.After(wait):
+		}
+		res, err = c.try(ctx, method, path, query, header, body, into)
+	}
+	return res, err
+}
+
+func (c *conn) try(ctx context.Context, method, path string, query url.Values, header http.Header, body io.Reader, into any) (*http.Response, error) {
 	address := c.BaseURL + path
 	if len(query) > 0 {
 		// Some ERPs do not read a plus sign as a space.
