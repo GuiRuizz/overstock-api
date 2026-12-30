@@ -34,6 +34,8 @@ The companies, as the superadmin sees them.
 
 ## App
 
-Orders, and a stock count with barcode reading. Rendered from the app's code on a computer, not photographed on a phone.
+Orders, picking with the 3D view of the warehouse, and a stock count with barcode reading.
 
-![App: orders and stock count, in light and dark mode](app.png)
+Put together on a computer, not photographed on a phone: the screens are rendered from the app's code, and the 3D view is the app's own viewer page, opened in Chrome with the data the app sends to it.
+
+![App: orders, picking in 3D and stock count, in light and dark mode](app.png)
