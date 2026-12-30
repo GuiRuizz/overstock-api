@@ -11,10 +11,10 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
-const messageColumns = "m.id, m.body, u.display_name, u.role = 'superadmin', m.sent_at"
+const messageColumns = "m.id, m.body, u.display_name, u.role = 'superadmin', m.sent_at, m.photo_id"
 
 func scanMessage(row pgx.CollectableRow) (m api.SupportMessage, err error) {
-	err = row.Scan(&m.Id, &m.Body, &m.AuthorName, &m.FromSupport, &m.SentAt)
+	err = row.Scan(&m.Id, &m.Body, &m.AuthorName, &m.FromSupport, &m.SentAt, &m.PhotoId)
 	return m, err
 }
 
@@ -43,7 +43,12 @@ func (s *server) sendMessage(w http.ResponseWriter, r *http.Request, warehouseID
 		return
 	}
 	text := strings.TrimSpace(body.Body)
-	if text == "" {
+	if body.Photo != nil {
+		if err := checkPhoto(*body.Photo); err != nil {
+			writeError(w, r, err)
+			return
+		}
+	} else if text == "" {
 		writeError(w, r, invalid(api.FieldError{Field: "body", Code: "blank"}))
 		return
 	}
@@ -56,9 +61,17 @@ func (s *server) sendMessage(w http.ResponseWriter, r *http.Request, warehouseID
 		if _, err := readCompany(ctx, tx, warehouseID); err != nil {
 			return nil, err
 		}
+		var photoID *uuid.UUID
+		if body.Photo != nil {
+			id, err := s.savePhoto(ctx, *body.Photo)
+			if err != nil {
+				return nil, err
+			}
+			photoID = &id
+		}
 		rows, _ := tx.Query(ctx, `
-			WITH m AS (INSERT INTO support_messages (warehouse_id, author_id, body) VALUES ($1, $2, $3) RETURNING *)
-			SELECT `+messageColumns+" FROM m JOIN users u ON u.id = m.author_id", warehouseID, currentSession(ctx).user.Id, text)
+			WITH m AS (INSERT INTO support_messages (warehouse_id, author_id, body, photo_id) VALUES ($1, $2, $3, $4) RETURNING *)
+			SELECT `+messageColumns+" FROM m JOIN users u ON u.id = m.author_id", warehouseID, currentSession(ctx).user.Id, text, photoID)
 		return pgx.CollectExactlyOneRow(rows, scanMessage)
 	})
 }

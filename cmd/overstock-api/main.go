@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/GuiRuizz/overstock-api/internal/erp"
+	"github.com/GuiRuizz/overstock-api/internal/photos"
 	"github.com/GuiRuizz/overstock-api/internal/server"
 	"github.com/GuiRuizz/overstock-api/migrations"
 )
@@ -162,6 +163,24 @@ func cleanUpHourly(ctx context.Context, db *pgxpool.Pool) {
 	}
 }
 
+// photoStore returns nil if no storage is set.
+func photoStore() (server.PhotoStore, error) {
+	endpoint := os.Getenv("S3_ENDPOINT")
+	if endpoint == "" {
+		slog.Warn("no photo storage: photos cannot be saved or shown")
+		return nil, nil
+	}
+	accessKey, err := requiredEnv("S3_ACCESS_KEY")
+	if err != nil {
+		return nil, err
+	}
+	secretKey, err := requiredEnv("S3_SECRET_KEY")
+	if err != nil {
+		return nil, err
+	}
+	return photos.New(endpoint, accessKey, secretKey, envOr("S3_BUCKET", "overstock"))
+}
+
 func serve(ctx context.Context) error {
 	db, err := connect(ctx)
 	if err != nil {
@@ -178,7 +197,11 @@ func serve(ctx context.Context) error {
 		slog.Warn("the fake ERP is active: products and stock are made up", "file", path)
 	}
 	syncer := server.NewSyncer(db, source, interval)
-	handler, err := server.New(db, syncer, envOr("MINIMUM_APP_VERSION", "1.0.0"))
+	store, err := photoStore()
+	if err != nil {
+		return err
+	}
+	handler, err := server.New(db, syncer, store, envOr("MINIMUM_APP_VERSION", "1.0.0"))
 	if err != nil {
 		return err
 	}

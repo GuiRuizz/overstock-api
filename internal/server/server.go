@@ -43,6 +43,9 @@ var allowedRoles = map[string][]api.AccountRole{
 	"GET /companies/{companyId}/support-messages":          superadmin,
 	"POST /companies/{companyId}/support-messages":         superadmin,
 	"GET /support-messages":                                admins,
+	"PUT /company/photo":                                   admins,
+	"DELETE /company/photo":                                admins,
+	"GET /photos/{photoId}":                                signedIn,
 	"POST /support-messages":                               admins,
 	"GET /layout":                                          everyone,
 	"PUT /layout/floor":                                    admins,
@@ -97,6 +100,9 @@ var built = map[string]bool{
 	"GET /companies/{companyId}/support-messages":          true,
 	"POST /companies/{companyId}/support-messages":         true,
 	"GET /support-messages":                                true,
+	"PUT /company/photo":                                   true,
+	"DELETE /company/photo":                                true,
+	"GET /photos/{photoId}":                                true,
 	"POST /support-messages":                               true,
 	"GET /orders":                                          true,
 	"GET /orders/{orderId}":                                true,
@@ -151,13 +157,14 @@ type server struct {
 	api.ServerInterface
 	db        *pgxpool.Pool
 	syncer    *Syncer
+	photos    PhotoStore // nil without a storage
 	meta      api.Meta
 	attempts  attempts
 	dummyHash string
 }
 
-// New returns the handler of the whole API.
-func New(db *pgxpool.Pool, syncer *Syncer, minimumAppVersion string) (http.Handler, error) {
+// New returns the handler of the whole API. Without a store for photos, everything else still works.
+func New(db *pgxpool.Pool, syncer *Syncer, photos PhotoStore, minimumAppVersion string) (http.Handler, error) {
 	contract, err := loadContract()
 	if err != nil {
 		return nil, fmt.Errorf("read the contract: %w", err)
@@ -165,6 +172,7 @@ func New(db *pgxpool.Pool, syncer *Syncer, minimumAppVersion string) (http.Handl
 	s := &server{
 		db:        db,
 		syncer:    syncer,
+		photos:    photos,
 		meta:      api.Meta{ContractVersion: contract.Info.Version, MinimumAppVersion: minimumAppVersion},
 		attempts:  attempts{byID: map[string]attemptCount{}},
 		dummyHash: hashPassword(rand.Text()),

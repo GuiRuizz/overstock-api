@@ -80,7 +80,7 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 		FROM users u LEFT JOIN warehouses w ON w.id = u.warehouse_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active AND w.active IS NOT FALSE
 		RETURNING u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash).
-		Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name)
+		Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return session{}, errUnauthenticated
 	}
@@ -88,7 +88,7 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 }
 
 // companyOfUser selects the company w of a user. The superadmin has none, and gets an ID that matches no row.
-const companyOfUser = "coalesce(w.id, '00000000-0000-0000-0000-000000000000'), coalesce(w.name, 'Overstock')"
+const companyOfUser = "coalesce(w.id, '00000000-0000-0000-0000-000000000000'), coalesce(w.name, 'Overstock'), w.photo_id"
 
 type account struct {
 	passwordHash  string
@@ -171,7 +171,7 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 		SELECT s.expires_at, u.id, u.username, u.display_name, u.role, `+companyOfUser+`
 		FROM s, u LEFT JOIN warehouses w ON w.id = u.warehouse_id`,
 		body.Username, found.passwordHash, hashToken(token), idle).
-		Scan(&resp.ExpiresAt, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name)
+		Scan(&resp.ExpiresAt, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errUnauthenticated
 	}

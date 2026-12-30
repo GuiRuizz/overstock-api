@@ -18,6 +18,8 @@ const (
 	maxBodyBytes = 1 << 20
 	// Anyone can send a sign-in, so its body is held to what the longest valid one needs.
 	maxLoginBytes = 4 << 10
+	// The longest photo that the contract accepts, in Base64, and the text of a message.
+	maxPhotoBytes = 4<<20 + 64<<10
 )
 
 func loadContract() (*openapi3.T, error) {
@@ -34,8 +36,11 @@ func validate(contract *openapi3.T, method, path string, next http.HandlerFunc) 
 		SkipSettingDefaults: true,
 	}
 	maxBytes := int64(maxBodyBytes)
-	if path == "/auth/login" {
+	switch path {
+	case "/auth/login":
 		maxBytes = maxLoginBytes
+	case "/company/photo", "/support-messages", "/companies/{companyId}/support-messages":
+		maxBytes = maxPhotoBytes
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)

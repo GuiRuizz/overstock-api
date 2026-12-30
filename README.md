@@ -8,7 +8,7 @@ Part of Overstock, with `overstock-api`, `overstock-web` and `overstock-app`. Ch
 
 ## Run locally
 
-You need Go; the version in `go.mod` is downloaded if yours is older. Docker is not needed.
+You need Go; the version in `go.mod` is downloaded if yours is older. Docker is only needed for [photos](#photos).
 
 1. Copy `.env.example` to `.env`.
 2. In one terminal, start PostgreSQL 18 on port 54329. The first run downloads it. The data is kept in your user cache folder.
@@ -89,6 +89,24 @@ There is one superadmin, who registers companies and answers their support messa
 
 The fake ERP gives the same products and orders to every company. A real ERP needs a connection for each one.
 
+## Photos
+
+The photo of a company and those in support messages are JPEG files in an object storage that speaks the S3 protocol. The database only holds their IDs. The bucket is private and only the API reaches it, so the API decides who sees each photo. Without the storage, photos answer 503 `photos_unavailable` and everything else works.
+
+For development, MinIO in Docker matches `.env.example`:
+
+```sh
+docker run -d --name overstock-minio --user root --restart unless-stopped -p 127.0.0.1:9100:9000 \
+  -e MINIO_ROOT_USER=overstock -e MINIO_ROOT_PASSWORD=overstock-dev \
+  -v overstock-minio:/data cgr.dev/chainguard/minio:latest server /data
+```
+
+The API creates the bucket in `S3_BUCKET` with the first photo. In production, use other credentials, limited to that bucket, and back it up together with the database.
+
+The MinIO project stopped publishing its free edition, and this image is built by Chainguard. Any other S3 storage works by changing the `S3_` variables.
+
+`internal/photos` is tested only against a real storage. With the one above, set `S3_TEST_ENDPOINT`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` and run `go test ./internal/photos`.
+
 ## Sign-in
 
 - The app sends `Authorization: Bearer <token>`. The web uses the `__Host-overstock_session` cookie, which browsers accept only over HTTPS or on `localhost`.
@@ -117,6 +135,7 @@ A new operation needs an entry in `allowedRoles` and, once it works, in `built`,
 | `docs` | The contract |
 | `internal/api` | Code generated from the contract. Do not edit |
 | `internal/erp` | The interface to the ERP, and the fake |
+| `internal/photos` | The storage of the photos |
 | `internal/server` | HTTP handlers and rules |
 | `internal/devdb` | PostgreSQL for development and tests |
 | `migrations` | Database schema, as goose SQL files |
