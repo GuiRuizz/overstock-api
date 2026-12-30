@@ -50,4 +50,4 @@ These choices keep the system flexible at every stage:
 
 ## Edit the drawings
 
-Each `.excalidraw.svg` is an image that also holds the Excalidraw scene. Open it at https://excalidraw.com, or in VS Code with the Excalidraw extension. When you export from the site, choose SVG and turn on **Embed scene**, or the file can no longer be edited.
+The text in the drawings is in Brazilian Portuguese. Each `.excalidraw.svg` is an image that also holds the Excalidraw scene. Open it at https://excalidraw.com, or in VS Code with the Excalidraw extension. When you export from the site, choose SVG and turn on **Embed scene**, or the file can no longer be edited.
