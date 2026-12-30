@@ -64,7 +64,7 @@ func decode[T any](t *testing.T, w *httptest.ResponseRecorder, status int) (v T)
 func addUser(t *testing.T, role api.Role) (u api.User) {
 	t.Helper()
 	err := pgx.BeginFunc(t.Context(), testDB, func(tx pgx.Tx) (err error) {
-		u, err = insertUser(t.Context(), tx, api.UserCreate{Username: newUsername(), DisplayName: "Test", Role: role}, testPasswordHash())
+		u, err = insertUser(t.Context(), tx, testCompany, api.UserCreate{Username: newUsername(), DisplayName: "Test", Role: role}, testPasswordHash())
 		return err
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func TestSignInFromTheApp(t *testing.T) {
 	}
 
 	me := decode[api.CurrentUser](t, call("GET", "/me", *resp.Token, ""), 200)
-	if me != resp.User || me.Id != user.Id || me.Role != api.Staff || me.Warehouse.Name == "" {
+	if me != resp.User || me.Id != user.Id || me.Role != api.AccountStaff || me.Warehouse.Name == "" {
 		t.Errorf("me = %+v, sign-in said %+v", me, resp.User)
 	}
 
@@ -502,7 +502,7 @@ func TestListUsersInPages(t *testing.T) {
 		}
 		cursor = *page.NextCursor
 	}
-	if n := count(t, "SELECT count(DISTINCT u) FROM unnest($1::text[]) u", names); n != len(names) || n != count(t, "SELECT count(*) FROM users") {
+	if n := count(t, "SELECT count(DISTINCT u) FROM unnest($1::text[]) u", names); n != len(names) || n != count(t, "SELECT count(*) FROM users WHERE role <> 'superadmin'") {
 		t.Errorf("listed %d names, %d different", len(names), n)
 	}
 	for _, query := range []string{"limit=0", "limit=201", "limit=x", "cursor=***"} {
@@ -510,18 +510,21 @@ func TestListUsersInPages(t *testing.T) {
 	}
 }
 
-func TestCreateFirstAdmin(t *testing.T) {
+func TestCreateAdmin(t *testing.T) {
 	exec(t, "UPDATE users SET active = false WHERE role = 'admin'")
 	name := newUsername()
-	err := CreateFirstAdmin(t.Context(), testDB, name, "Ana", "short-pw")
+	err := CreateAdmin(t.Context(), testDB, "Armazém", name, "Ana", "short-pw")
 	if err == nil || strings.Contains(err.Error(), "short-pw") {
 		t.Fatalf("short password: %v", err)
 	}
-	if err := CreateFirstAdmin(t.Context(), testDB, name, "Ana", testPassword); err != nil {
+	if err := CreateAdmin(t.Context(), testDB, "Another", name, "Ana", testPassword); err == nil {
+		t.Fatal("created an administrator without a company")
+	}
+	if err := CreateAdmin(t.Context(), testDB, "Armazém", name, "Ana", testPassword); err != nil {
 		t.Fatal(err)
 	}
 	decode[api.UserPage](t, call("GET", "/users", signIn(t, name), ""), 200)
-	if err := CreateFirstAdmin(t.Context(), testDB, newUsername(), "Eva", testPassword); err == nil {
-		t.Fatal("created a second first administrator")
+	if err := CreateAdmin(t.Context(), testDB, "Armazém", newUsername(), "Eva", testPassword); err == nil {
+		t.Fatal("created a second administrator")
 	}
 }

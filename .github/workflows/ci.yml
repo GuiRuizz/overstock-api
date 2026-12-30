@@ -33,7 +33,8 @@ jobs:
           BASE: origin/${{ github.base_ref }}
         run: |
           git show "$BASE:docs/openapi.yaml" > "$RUNNER_TEMP/base.yaml"
-          go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
+          # The contract tells clients to accept enum values they do not know, so a new one breaks nothing.
+          go run github.com/oasdiff/oasdiff@v1.46.0 breaking --fail-on ERR --severity-levels .github/oasdiff-severity.txt "$RUNNER_TEMP/base.yaml" docs/openapi.yaml
 
   go:
     runs-on: ubuntu-24.04

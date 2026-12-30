@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http/httptest"
 	"sync"
@@ -24,7 +25,8 @@ func insert(t *testing.T, sql string, args ...any) (id uuid.UUID) {
 // resetWarehouse gives the test an empty warehouse that has not chosen a mode.
 func resetWarehouse(t *testing.T) {
 	t.Helper()
-	_, err := ownerDB.Exec(t.Context(), `
+	// Not t.Context(), which has ended when a test cleans up.
+	_, err := ownerDB.Exec(context.Background(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
 		TRUNCATE stock_movements, sync_runs, picks, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;

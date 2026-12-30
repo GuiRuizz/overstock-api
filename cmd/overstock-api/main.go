@@ -28,8 +28,12 @@ const usage = `Usage: overstock-api <command>
 Commands:
   serve                                    Run the API
   migrate                                  Apply pending database migrations
-  create-admin <username> <display name>   Create the first administrator. Asks for the password,
-                                           or reads it from standard input`
+  superadmin <username> <display name>     Create the superadmin, or replace the name and password of
+                                           the one there is
+  create-admin <company> <username> <display name>
+                                           Add an administrator to a company that has no active one
+
+The last two ask for the password, or read it from standard input.`
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -46,8 +50,14 @@ func main() {
 		err = serve(ctx)
 	case "migrate":
 		err = migrate(ctx)
+	case "superadmin":
+		err = withPassword(ctx, os.Args[2:], 2, func(db *pgxpool.Pool, args []string, password string) error {
+			return server.SetSuperadmin(ctx, db, args[0], args[1], password)
+		})
 	case "create-admin":
-		err = createAdmin(ctx, os.Args[2:])
+		err = withPassword(ctx, os.Args[2:], 3, func(db *pgxpool.Pool, args []string, password string) error {
+			return server.CreateAdmin(ctx, db, args[0], args[1], args[2], password)
+		})
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -94,9 +104,9 @@ func connect(ctx context.Context) (*pgxpool.Pool, error) {
 	return server.OpenDB(ctx, url)
 }
 
-func createAdmin(ctx context.Context, args []string) error {
-	if len(args) != 2 {
-		return errors.New("create-admin needs a username and a display name")
+func withPassword(ctx context.Context, args []string, count int, run func(*pgxpool.Pool, []string, string) error) error {
+	if len(args) != count {
+		return fmt.Errorf("this command needs %d arguments:\n%s", count, usage)
 	}
 	password, err := readPassword()
 	if err != nil {
@@ -107,10 +117,10 @@ func createAdmin(ctx context.Context, args []string) error {
 		return err
 	}
 	defer db.Close()
-	if err := server.CreateFirstAdmin(ctx, db, args[0], args[1], password); err != nil {
+	if err := run(db, args, password); err != nil {
 		return err
 	}
-	slog.Info("administrator created", "username", args[0])
+	slog.Info("saved", "username", args[count-2])
 	return nil
 }
 

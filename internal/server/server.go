@@ -19,33 +19,44 @@ import (
 const basePath = "/api/v1"
 
 var (
-	public   []api.Role
-	admins   = []api.Role{api.Admin}
-	everyone = []api.Role{api.Admin, api.Staff}
+	public []api.AccountRole
+	admins = []api.AccountRole{api.AccountAdmin}
+	// everyone in a company. The superadmin is in none.
+	everyone   = []api.AccountRole{api.AccountAdmin, api.AccountStaff}
+	superadmin = []api.AccountRole{api.AccountSuperadmin}
+	signedIn   = []api.AccountRole{api.AccountAdmin, api.AccountStaff, api.AccountSuperadmin}
 )
 
 // allowedRoles is what the server enforces. A test compares it with `x-roles` in the contract.
-var allowedRoles = map[string][]api.Role{
-	"GET /meta":                        public,
-	"POST /auth/login":                 public,
-	"POST /auth/logout":                everyone,
-	"GET /me":                          everyone,
-	"GET /users":                       admins,
-	"POST /users":                      admins,
-	"PATCH /users/{userId}":            admins,
-	"GET /layout":                      everyone,
-	"PUT /layout/floor":                admins,
-	"POST /rooms":                      admins,
-	"PATCH /rooms/{roomId}":            admins,
-	"DELETE /rooms/{roomId}":           admins,
-	"POST /columns":                    admins,
-	"PATCH /columns/{columnId}":        admins,
-	"DELETE /columns/{columnId}":       admins,
-	"GET /locations/{locationId}":      everyone,
-	"GET /skus":                        everyone,
-	"GET /skus/{skuId}":                everyone,
-	"POST /placements":                 admins,
-	"GET /placements/reported-missing": admins,
+var allowedRoles = map[string][]api.AccountRole{
+	"GET /meta":                     public,
+	"POST /auth/login":              public,
+	"POST /auth/logout":             signedIn,
+	"GET /me":                       signedIn,
+	"GET /users":                    admins,
+	"POST /users":                   admins,
+	"PATCH /users/{userId}":         admins,
+	"GET /companies":                superadmin,
+	"POST /companies":               superadmin,
+	"PATCH /companies/{companyId}":  superadmin,
+	"DELETE /companies/{companyId}": superadmin,
+	"GET /companies/{companyId}/support-messages":          superadmin,
+	"POST /companies/{companyId}/support-messages":         superadmin,
+	"GET /support-messages":                                admins,
+	"POST /support-messages":                               admins,
+	"GET /layout":                                          everyone,
+	"PUT /layout/floor":                                    admins,
+	"POST /rooms":                                          admins,
+	"PATCH /rooms/{roomId}":                                admins,
+	"DELETE /rooms/{roomId}":                               admins,
+	"POST /columns":                                        admins,
+	"PATCH /columns/{columnId}":                            admins,
+	"DELETE /columns/{columnId}":                           admins,
+	"GET /locations/{locationId}":                          everyone,
+	"GET /skus":                                            everyone,
+	"GET /skus/{skuId}":                                    everyone,
+	"POST /placements":                                     admins,
+	"GET /placements/reported-missing":                     admins,
 	"POST /placements/{placementId}/corrections":           admins,
 	"POST /placements/{placementId}/moves":                 everyone,
 	"GET /stock-movements":                                 admins,
@@ -79,6 +90,14 @@ var allowedRoles = map[string][]api.Role{
 
 // built lists the operations that work. All the others answer 501.
 var built = map[string]bool{
+	"GET /companies":                                       true,
+	"POST /companies":                                      true,
+	"PATCH /companies/{companyId}":                         true,
+	"DELETE /companies/{companyId}":                        true,
+	"GET /companies/{companyId}/support-messages":          true,
+	"POST /companies/{companyId}/support-messages":         true,
+	"GET /support-messages":                                true,
+	"POST /support-messages":                               true,
 	"GET /orders":                                          true,
 	"GET /orders/{orderId}":                                true,
 	"POST /orders/{orderId}/picking/start":                 true,

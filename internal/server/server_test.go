@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/GuiRuizz/overstock-api/internal/api"
@@ -25,6 +26,8 @@ var (
 	testDB  *pgxpool.Pool
 	ownerDB *pgxpool.Pool // adds rows that the API cannot write yet
 	testAPI http.Handler
+	// testCompany is the only one, except while a test of companies runs.
+	testCompany uuid.UUID
 )
 
 func TestMain(m *testing.M) {
@@ -62,6 +65,9 @@ func runTests(m *testing.M) (code int, err error) {
 		return 0, err
 	}
 	defer ownerDB.Close()
+	if err := ownerDB.QueryRow(ctx, "INSERT INTO warehouses (name) VALUES ('Armazém') RETURNING id").Scan(&testCompany); err != nil {
+		return 0, err
+	}
 	if testAPI, err = New(testDB, NewSyncer(testDB, nil, time.Hour), "1.2.3"); err != nil {
 		return 0, err
 	}
@@ -161,10 +167,14 @@ func TestServerEnforcesTheRolesOfTheContract(t *testing.T) {
 				}
 				wantProblem(t, call(""), 401, "unauthenticated")
 				wantProblem(t, call("not-a-token"), 401, "unauthenticated")
-				for _, role := range []string{"admin", "staff"} {
+				for _, role := range []string{"admin", "staff", "superadmin"} {
 					// Signing out ends the session, so that operation cannot share it.
 					if tokens[role] == "" || path == "/auth/logout" {
-						tokens[role] = signIn(t, addUser(t, api.Role(role)).Username)
+						if role == "superadmin" {
+							tokens[role] = superadminToken(t)
+						} else {
+							tokens[role] = signIn(t, addUser(t, api.Role(role)).Username)
+						}
 					}
 					w := call(tokens[role])
 					switch {

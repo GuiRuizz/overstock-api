@@ -29,7 +29,8 @@ func (s *server) ListUsers(w http.ResponseWriter, r *http.Request, params api.Li
 		return
 	}
 	rows, _ := s.db.Query(r.Context(),
-		"SELECT "+userColumns+" FROM users WHERE username > $1 ORDER BY username LIMIT $2", after, limit+1)
+		"SELECT "+userColumns+" FROM users WHERE warehouse_id = $1 AND username > $2 ORDER BY username LIMIT $3",
+		currentSession(r.Context()).user.Warehouse.Id, after, limit+1)
 	users, err := pgx.CollectRows(rows, scanUser)
 	if err != nil {
 		writeError(w, r, err)
@@ -45,23 +46,13 @@ func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.C
 		writeError(w, r, err)
 		return
 	}
-	request, err := json.Marshal(body)
+	requestHash, passwordHash, err := hashNewUser(r.Context(), "createUser", body, params.IdempotencyKey, body.Password)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	release, err := takeArgonSlot(r.Context())
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	// The request holds a password, so its hash must be as hard to guess from as the password's own.
-	requestHash := argon(append([]byte("createUser"), request...), params.IdempotencyKey[:], argonTime, argonMemory)
-	passwordHash := hashPassword(body.Password)
-	release()
-
 	s.idempotent(w, r, params.IdempotencyKey, requestHash, http.StatusCreated, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		user, err := insertUser(ctx, tx, body, passwordHash)
+		user, err := insertUser(ctx, tx, currentSession(ctx).user.Warehouse.Id, body, passwordHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, conflict("username_taken")
 		}
@@ -69,12 +60,27 @@ func (s *server) CreateUser(w http.ResponseWriter, r *http.Request, params api.C
 	})
 }
 
-// insertUser returns pgx.ErrNoRows if the username is taken.
-func insertUser(ctx context.Context, tx pgx.Tx, u api.UserCreate, passwordHash string) (api.User, error) {
+// hashNewUser returns the hash of the request, for idempotent, and that of the password in it.
+func hashNewUser(ctx context.Context, operation string, body any, key uuid.UUID, password string) (requestHash []byte, passwordHash string, err error) {
+	request, err := json.Marshal(body)
+	if err != nil {
+		return nil, "", err
+	}
+	release, err := takeArgonSlot(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	// The request holds a password, so its hash must be as hard to guess from as the password's own.
+	return argon(append([]byte(operation), request...), key[:], argonTime, argonMemory), hashPassword(password), nil
+}
+
+// insertUser returns pgx.ErrNoRows if the username is taken, in this company or another.
+func insertUser(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID, u api.UserCreate, passwordHash string) (api.User, error) {
 	rows, _ := tx.Query(ctx, `
-		INSERT INTO users (username, display_name, role, password_hash) VALUES ($1, $2, $3, $4)
+		INSERT INTO users (username, display_name, role, password_hash, warehouse_id) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (username) DO NOTHING RETURNING `+userColumns,
-		u.Username, u.DisplayName, u.Role, passwordHash)
+		u.Username, u.DisplayName, u.Role, passwordHash, warehouseID)
 	return pgx.CollectExactlyOneRow(rows, scanUser)
 }
 
@@ -99,9 +105,10 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	var updated api.User
 	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
-		// Locking every active administrator stops two requests from removing the last two at once.
+		// Locking every active administrator of the company stops two requests from removing the last two at once.
 		rows, _ := tx.Query(ctx, "SELECT "+userColumns+` FROM users
-			WHERE id = $1 OR (role = 'admin' AND active) ORDER BY id FOR UPDATE`, userID)
+			WHERE warehouse_id = $2 AND (id = $1 OR (role = 'admin' AND active)) ORDER BY id FOR UPDATE`,
+			userID, currentSession(ctx).user.Warehouse.Id)
 		locked, err := pgx.CollectRows(rows, scanUser)
 		if err != nil {
 			return err
@@ -146,33 +153,70 @@ func (s *server) UpdateUser(w http.ResponseWriter, r *http.Request, userID uuid.
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// CreateFirstAdmin adds an administrator, only while there is no active one.
-func CreateFirstAdmin(ctx context.Context, db *pgxpool.Pool, username, displayName, password string) error {
-	contract, err := loadContract()
-	if err != nil {
-		return err
-	}
+// CreateAdmin adds an administrator to a company, only while it has no active one.
+func CreateAdmin(ctx context.Context, db *pgxpool.Pool, company, username, displayName, password string) error {
 	user := api.UserCreate{Username: username, DisplayName: displayName, Role: api.Admin, Password: password}
-	if fields := validateUser(contract, user); len(fields) > 0 {
-		return fmt.Errorf("invalid user: %v", fields)
+	if err := checkNewUser(user); err != nil {
+		return err
 	}
 	passwordHash := hashPassword(password)
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, "SELECT id FROM warehouses WHERE name = $1 FOR UPDATE", company).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("there is no company named %q", company)
+		}
+		if err != nil {
 			return err
 		}
 		var exists bool
-		err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM users WHERE role = 'admin' AND active)").Scan(&exists)
+		err = tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM users WHERE warehouse_id = $1 AND role = 'admin' AND active)", id).Scan(&exists)
 		if err != nil {
 			return err
 		}
 		if exists {
-			return errors.New("there is already an active administrator, who can create users")
+			return errors.New("the company already has an active administrator, who can create users")
 		}
-		_, err = insertUser(ctx, tx, user, passwordHash)
+		_, err = insertUser(ctx, tx, id, user, passwordHash)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errors.New("the username is taken")
 		}
 		return err
 	})
+}
+
+// SetSuperadmin creates the only superadmin, or replaces their username, name and password.
+func SetSuperadmin(ctx context.Context, db *pgxpool.Pool, username, displayName, password string) error {
+	// The role is not checked, because the contract has none for a superadmin that others could ask for.
+	if err := checkNewUser(api.UserCreate{Username: username, DisplayName: displayName, Role: api.Admin, Password: password}); err != nil {
+		return err
+	}
+	passwordHash := hashPassword(password)
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO users (username, display_name, role, password_hash) VALUES ($1, $2, 'superadmin', $3)
+			ON CONFLICT (role) WHERE role = 'superadmin' DO UPDATE SET username = excluded.username,
+				display_name = excluded.display_name, password_hash = excluded.password_hash, version = users.version + 1`,
+			username, displayName, passwordHash)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM sessions s USING users u WHERE u.id = s.user_id AND u.role = 'superadmin'")
+		return err
+	})
+	if violates(err, "users_username_key") {
+		return errors.New("the username is taken")
+	}
+	return err
+}
+
+func checkNewUser(user api.UserCreate) error {
+	contract, err := loadContract()
+	if err != nil {
+		return err
+	}
+	if fields := validateUser(contract, user); len(fields) > 0 {
+		return fmt.Errorf("invalid user: %v", fields)
+	}
+	return nil
 }
