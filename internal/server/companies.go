@@ -16,7 +16,7 @@ import (
 // readCompanies returns the companies that match a condition on w, the warehouse that holds each one.
 func readCompanies(ctx context.Context, q querier, condition string, args ...any) ([]api.Company, error) {
 	rows, _ := q.Query(ctx, `
-		SELECT w.id, w.name, w.active, w.version, coalesce(m.author_company IS NOT NULL, false), m.sent_at,
+		SELECT w.id, w.name, w.active, w.version, w.disabled_features, coalesce(m.author_company IS NOT NULL, false), m.sent_at,
 			(SELECT count(*) FROM support_messages n JOIN users u ON u.id = n.author_id
 				WHERE n.warehouse_id = w.id AND u.role <> 'superadmin' AND n.id > coalesce((
 					SELECT r.last_read_id FROM support_reads r JOIN users reader ON reader.id = r.user_id
@@ -27,7 +27,9 @@ func readCompanies(ctx context.Context, q querier, condition string, args ...any
 		) m ON true
 		WHERE `+condition, args...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c api.Company, err error) {
-		err = row.Scan(&c.Id, &c.Name, &c.Active, &c.Version, &c.AwaitingReply, &c.LastMessageAt, &c.UnreadMessages)
+		var disabled []string
+		err = row.Scan(&c.Id, &c.Name, &c.Active, &c.Version, &disabled, &c.AwaitingReply, &c.LastMessageAt, &c.UnreadMessages)
+		c.Features = companyFeatures(disabled)
 		return c, err
 	})
 }
@@ -134,6 +136,14 @@ func (s *server) UpdateCompany(w http.ResponseWriter, r *http.Request, id uuid.U
 		}
 		body.Name = &name
 	}
+	var disabled []string // nil keeps what is saved
+	if body.Features != nil {
+		var err error
+		if disabled, err = disabledFeatures(*body.Features); err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
 	var company api.Company
 	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		ctx := r.Context()
@@ -141,8 +151,9 @@ func (s *server) UpdateCompany(w http.ResponseWriter, r *http.Request, id uuid.U
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			UPDATE warehouses SET name = coalesce($2, name), active = coalesce($3, active), version = version + 1
-			WHERE id = $1`, id, body.Name, body.Active)
+			UPDATE warehouses SET name = coalesce($2, name), active = coalesce($3, active),
+				disabled_features = coalesce($4, disabled_features), version = version + 1
+			WHERE id = $1`, id, body.Name, body.Active, disabled)
 		if violates(err, "warehouses_name_key") {
 			return conflict("company_name_taken")
 		}

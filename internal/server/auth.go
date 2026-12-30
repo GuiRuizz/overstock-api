@@ -28,6 +28,8 @@ var errUnauthenticated = problemError{Status: http.StatusUnauthorized, Code: "un
 type session struct {
 	tokenHash []byte
 	user      api.CurrentUser
+	client    api.LoginRequestClient
+	disabled  []string // what the superadmin turned off for the company
 }
 
 type sessionKey struct{}
@@ -42,8 +44,9 @@ func hashToken(token string) []byte {
 	return sum[:]
 }
 
-// authorize lets the request pass only for a signed-in user with one of the roles.
-func (s *server) authorize(roles []api.AccountRole, next http.HandlerFunc) http.HandlerFunc {
+// authorize lets the request pass only for a signed-in user with one of the roles, unless the
+// feature was turned off for the company on this platform.
+func (s *server) authorize(roles []api.AccountRole, feature api.Feature, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		current, err := s.authenticate(r)
 		if err != nil {
@@ -52,6 +55,10 @@ func (s *server) authorize(roles []api.AccountRole, next http.HandlerFunc) http.
 		}
 		if !slices.Contains(roles, current.user.Role) {
 			writeProblem(w, r, api.Problem{Status: http.StatusForbidden, Code: "role_not_allowed"})
+			return
+		}
+		if slices.Contains(current.disabled, featureKey(current.client, feature)) {
+			writeProblem(w, r, api.Problem{Status: http.StatusForbidden, Code: "feature_disabled"})
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), sessionKey{}, current)))
@@ -83,16 +90,24 @@ func (s *server) authenticate(r *http.Request) (session, error) {
 		UPDATE sessions s SET expires_at = CASE WHEN $2 THEN now() + s.idle_timeout ELSE s.expires_at END
 		FROM users u LEFT JOIN warehouses w ON w.id = u.warehouse_id
 		WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id AND u.active AND w.active IS NOT FALSE
-		RETURNING u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash, r.URL.Path != unreadPath).
-		Scan(&u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId)
+		RETURNING s.client, u.id, u.username, u.display_name, u.role, `+companyOfUser, current.tokenHash, r.URL.Path != unreadPath).
+		Scan(&current.client, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId, &current.disabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return session{}, errUnauthenticated
 	}
+	u.Features = featuresOf(u.Role, current.client, current.disabled)
 	return current, err
 }
 
 // companyOfUser selects the company w of a user. The superadmin has none, and gets an ID that matches no row.
-const companyOfUser = "coalesce(w.id, '00000000-0000-0000-0000-000000000000'), coalesce(w.name, 'Overstock'), w.photo_id"
+const companyOfUser = "coalesce(w.id, '00000000-0000-0000-0000-000000000000'), coalesce(w.name, 'Overstock'), w.photo_id, w.disabled_features"
+
+func featuresOf(role api.AccountRole, client api.LoginRequestClient, disabled []string) []api.Feature {
+	if role == api.AccountSuperadmin {
+		return []api.Feature{}
+	}
+	return enabledFeatures(client, disabled)
+}
 
 type account struct {
 	passwordHash  string
@@ -162,20 +177,21 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 	token := rand.Text()
 	resp := api.LoginResponse{}
 	u := &resp.User
+	var disabled []string
 	// The row lock and the repeated conditions stop a session from starting with a password or an
 	// account that was changed while the password was being checked.
 	err = s.db.QueryRow(r.Context(), `
 		WITH u AS (
 			SELECT * FROM users WHERE username = $1 AND active AND password_hash = $2 FOR SHARE
 		), s AS (
-			INSERT INTO sessions (token_hash, user_id, idle_timeout, expires_at)
-			SELECT $3, id, $4::interval, now() + $4::interval FROM u
+			INSERT INTO sessions (token_hash, user_id, client, idle_timeout, expires_at)
+			SELECT $3, id, $5, $4::interval, now() + $4::interval FROM u
 			RETURNING expires_at
 		)
 		SELECT s.expires_at, u.id, u.username, u.display_name, u.role, `+companyOfUser+`
 		FROM s, u LEFT JOIN warehouses w ON w.id = u.warehouse_id`,
-		body.Username, found.passwordHash, hashToken(token), idle).
-		Scan(&resp.ExpiresAt, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId)
+		body.Username, found.passwordHash, hashToken(token), idle, body.Client).
+		Scan(&resp.ExpiresAt, &u.Id, &u.Username, &u.DisplayName, &u.Role, &u.Warehouse.Id, &u.Warehouse.Name, &u.Warehouse.PhotoId, &disabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errUnauthenticated
 	}
@@ -184,6 +200,7 @@ func (s *server) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	u.Features = featuresOf(u.Role, body.Client, disabled)
 	if body.Client == api.App {
 		resp.Token = &token
 	} else {
