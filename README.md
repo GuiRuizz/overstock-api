@@ -123,7 +123,7 @@ A new operation needs an entry in `allowedRoles` and, once it works, in `built`,
 |---|---|
 | `cmd/overstock-api` | The program: `serve`, `migrate`, `superadmin` and `create-admin` |
 | `cmd/dev-postgres` | PostgreSQL for development |
-| `docs` | The contract |
+| `docs` | The contract, and the [system design](docs/architecture/README.md) today and for growth |
 | `internal/api` | Code generated from the contract. Do not edit |
 | `internal/erp` | The interface to the ERP, and the fake |
 | `internal/photos` | The storage of the photos |
