@@ -799,6 +799,15 @@ type OtherLocation struct {
 	RecordedNow bool `json:"recordedNow"`
 }
 
+// Photo A JPEG in Base64, of at most 3 MB and 4096 pixels on each side.
+type Photo = []byte
+
+// PhotoInput defines model for PhotoInput.
+type PhotoInput struct {
+	// Photo A JPEG in Base64, of at most 3 MB and 4096 pixels on each side.
+	Photo Photo `json:"photo"`
+}
+
 // Pick defines model for Pick.
 type Pick struct {
 	ConfirmedAt time.Time          `json:"confirmedAt"`
@@ -1100,12 +1109,19 @@ type SupportMessage struct {
 	// FromSupport Whether the superadmin wrote it.
 	FromSupport bool               `json:"fromSupport"`
 	Id          openapi_types.UUID `json:"id"`
-	SentAt      time.Time          `json:"sentAt"`
+
+	// PhotoId For `GET /photos/{photoId}`. Absent without a photo.
+	PhotoId *openapi_types.UUID `json:"photoId,omitempty"`
+	SentAt  time.Time           `json:"sentAt"`
 }
 
 // SupportMessageInput defines model for SupportMessageInput.
 type SupportMessageInput struct {
+	// Body Can be empty only with a photo.
 	Body string `json:"body"`
+
+	// Photo A JPEG in Base64, of at most 3 MB and 4096 pixels on each side.
+	Photo *Photo `json:"photo,omitempty"`
 }
 
 // SupportMessagePage defines model for SupportMessagePage.
@@ -1192,6 +1208,9 @@ type UserUpdate struct {
 type Warehouse struct {
 	Id   openapi_types.UUID `json:"id"`
 	Name string             `json:"name"`
+
+	// PhotoId For `GET /photos/{photoId}`. Absent without a photo.
+	PhotoId *openapi_types.UUID `json:"photoId,omitempty"`
 }
 
 // ColumnId defines model for ColumnId.
@@ -1214,6 +1233,9 @@ type Limit = int
 
 // OrderId defines model for OrderId.
 type OrderId = openapi_types.UUID
+
+// PhotoId defines model for PhotoId.
+type PhotoId = openapi_types.UUID
 
 // PlacementId defines model for PlacementId.
 type PlacementId = openapi_types.UUID
@@ -1238,6 +1260,9 @@ type KeyReused = Problem
 
 // NotFound RFC 9457 problem with Overstock extension members.
 type NotFound = Problem
+
+// PhotosUnavailable RFC 9457 problem with Overstock extension members.
+type PhotosUnavailable = Problem
 
 // TooManyRequests RFC 9457 problem with Overstock extension members.
 type TooManyRequests = Problem
@@ -1526,6 +1551,9 @@ type UpdateCompanyJSONRequestBody = CompanyUpdate
 // AnswerCompanyJSONRequestBody defines body for AnswerCompany for application/json ContentType.
 type AnswerCompanyJSONRequestBody = SupportMessageInput
 
+// SetCompanyPhotoJSONRequestBody defines body for SetCompanyPhoto for application/json ContentType.
+type SetCompanyPhotoJSONRequestBody = PhotoInput
+
 // StartCountJSONRequestBody defines body for StartCount for application/json ContentType.
 type StartCountJSONRequestBody = CountStart
 
@@ -1614,6 +1642,12 @@ type ServerInterface interface {
 	// AnswerCompany Send a message to a company
 	// (POST /companies/{companyId}/support-messages)
 	AnswerCompany(w http.ResponseWriter, r *http.Request, companyId CompanyId, params AnswerCompanyParams)
+	// RemoveCompanyPhoto Remove the photo of the own company
+	// (DELETE /company/photo)
+	RemoveCompanyPhoto(w http.ResponseWriter, r *http.Request)
+	// SetCompanyPhoto Set or replace the photo of the own company
+	// (PUT /company/photo)
+	SetCompanyPhoto(w http.ResponseWriter, r *http.Request)
 	// ListCounts Counts, newest first
 	// (GET /counts)
 	ListCounts(w http.ResponseWriter, r *http.Request, params ListCountsParams)
@@ -1700,6 +1734,9 @@ type ServerInterface interface {
 	// ReturnPickedUnits Put picked units back at a location
 	// (POST /orders/{orderId}/returns)
 	ReturnPickedUnits(w http.ResponseWriter, r *http.Request, orderId OrderId, params ReturnPickedUnitsParams)
+	// GetPhoto A photo
+	// (GET /photos/{photoId})
+	GetPhoto(w http.ResponseWriter, r *http.Request, photoId PhotoId)
 	// PlaceStock Record a SKU at a location
 	// (POST /placements)
 	PlaceStock(w http.ResponseWriter, r *http.Request, params PlaceStockParams)
@@ -2165,6 +2202,34 @@ func (siw *ServerInterfaceWrapper) AnswerCompany(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AnswerCompany(w, r, companyId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemoveCompanyPhoto operation middleware
+func (siw *ServerInterfaceWrapper) RemoveCompanyPhoto(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemoveCompanyPhoto(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetCompanyPhoto operation middleware
+func (siw *ServerInterfaceWrapper) SetCompanyPhoto(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetCompanyPhoto(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -3345,6 +3410,32 @@ func (siw *ServerInterfaceWrapper) ReturnPickedUnits(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// GetPhoto operation middleware
+func (siw *ServerInterfaceWrapper) GetPhoto(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "photoId" -------------
+	var photoId PhotoId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "photoId", r.PathValue("photoId"), &photoId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "photoId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetPhoto(w, r, photoId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PlaceStock operation middleware
 func (siw *ServerInterfaceWrapper) PlaceStock(w http.ResponseWriter, r *http.Request) {
 
@@ -4251,6 +4342,9 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/companies/{companyId}/support-messages", wrapper.AnswerCompany)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/support-messages", wrapper.ListSupportMessages)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/support-messages", wrapper.AskSupport)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/company/photo", wrapper.RemoveCompanyPhoto)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/company/photo", wrapper.SetCompanyPhoto)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/photos/{photoId}", wrapper.GetPhoto)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/layout", wrapper.GetLayout)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/layout/floor", wrapper.SetFloorSize)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/rooms", wrapper.CreateRoom)

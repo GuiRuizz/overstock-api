@@ -163,8 +163,12 @@ func (s *server) UpdateCompany(w http.ResponseWriter, r *http.Request, id uuid.U
 }
 
 func (s *server) DeleteCompany(w http.ResponseWriter, r *http.Request, id uuid.UUID, params api.DeleteCompanyParams) {
+	var photoID *uuid.UUID
 	err := inTx(r.Context(), s.db, func(tx pgx.Tx) error {
 		if err := lockCompany(r.Context(), tx, id, params.Version); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(r.Context(), "SELECT photo_id FROM warehouses WHERE id = $1", id).Scan(&photoID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(r.Context(), "SELECT delete_company($1)", id)
@@ -177,5 +181,6 @@ func (s *server) DeleteCompany(w http.ResponseWriter, r *http.Request, id uuid.U
 		writeError(w, r, err)
 		return
 	}
+	s.dropPhoto(r.Context(), photoID)
 	w.WriteHeader(http.StatusNoContent)
 }

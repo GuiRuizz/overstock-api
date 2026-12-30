@@ -34,7 +34,7 @@ func newSyncTest(t *testing.T, source erp.Source) syncTest {
 		source = fake
 	}
 	syncer := NewSyncer(testDB, source, time.Hour)
-	handler, err := New(testDB, syncer, "1.0.0")
+	handler, err := New(testDB, syncer, testPhotos, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

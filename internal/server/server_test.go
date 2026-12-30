@@ -68,7 +68,7 @@ func runTests(m *testing.M) (code int, err error) {
 	if err := ownerDB.QueryRow(ctx, "INSERT INTO warehouses (name) VALUES ('Armazém') RETURNING id").Scan(&testCompany); err != nil {
 		return 0, err
 	}
-	if testAPI, err = New(testDB, NewSyncer(testDB, nil, time.Hour), "1.2.3"); err != nil {
+	if testAPI, err = New(testDB, NewSyncer(testDB, nil, time.Hour), testPhotos, "1.2.3"); err != nil {
 		return 0, err
 	}
 	return m.Run(), nil
@@ -124,7 +124,7 @@ func TestHealthAndReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed.Close()
-	withoutDB, err := New(closed, NewSyncer(closed, nil, time.Hour), "1.0.0")
+	withoutDB, err := New(closed, NewSyncer(closed, nil, time.Hour), nil, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
