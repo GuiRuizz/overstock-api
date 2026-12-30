@@ -85,7 +85,7 @@ Picking works in volatile mode. In fixed mode, reading or picking an order answe
 
 Each company is one row of `warehouses`, and every table refers to it. An administrator or stock staff only reaches the rows of their own company: every query must filter by `currentSession(ctx).user.Warehouse.Id`, and `TestCompaniesDoNotReachEachOther` must cover each new operation that takes an ID.
 
-There is one superadmin, who registers companies and answers their support messages, but cannot see what is inside a company. A deactivated company keeps its data, and nobody from it can sign in. Only a company that was never used can be deleted.
+There is one superadmin, who registers companies, manages their users and answers their support messages, but cannot see the stock, orders or counts of a company. A deactivated company keeps its data, and nobody from it can sign in. Only a company that was never used can be deleted.
 
 The fake ERP gives the same products and orders to every company. A real ERP needs a connection for each one.
 
@@ -113,16 +113,7 @@ The MinIO project stopped publishing its free edition, and this image is built b
 - Serve the web and the API from the same address. In development, proxy `/api` from the web's dev server.
 - After 10 failed attempts for one username, sign-in with it is refused for up to 15 minutes.
 
-If the only administrator of a company forgets the password, someone with access to the database can recover. Deactivate that user, then run `create-admin "<company>" <username> "<display name>"` with a **new** username:
-
-```sql
-BEGIN;
-UPDATE users SET active = false, version = version + 1 WHERE username = 'ana';
-DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = 'ana');
-COMMIT;
-```
-
-The new administrator can then set a new password for the old user and activate it again.
+The superadmin can set a new password for any user of a company, on the web under Empresas. `create-admin` does the same from the server for a company left without an active administrator. If the superadmin forgets their own, run `superadmin` again.
 
 A new operation needs an entry in `allowedRoles` and, once it works, in `built`, both in `internal/server/server.go`. A test compares the roles with `x-roles` in the contract.
 

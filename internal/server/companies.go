@@ -16,14 +16,18 @@ import (
 // readCompanies returns the companies that match a condition on w, the warehouse that holds each one.
 func readCompanies(ctx context.Context, q querier, condition string, args ...any) ([]api.Company, error) {
 	rows, _ := q.Query(ctx, `
-		SELECT w.id, w.name, w.active, w.version, coalesce(m.author_company IS NOT NULL, false), m.sent_at
+		SELECT w.id, w.name, w.active, w.version, coalesce(m.author_company IS NOT NULL, false), m.sent_at,
+			(SELECT count(*) FROM support_messages n JOIN users u ON u.id = n.author_id
+				WHERE n.warehouse_id = w.id AND u.role <> 'superadmin' AND n.id > coalesce((
+					SELECT r.last_read_id FROM support_reads r JOIN users reader ON reader.id = r.user_id
+					WHERE r.warehouse_id = w.id AND reader.role = 'superadmin'), '00000000-0000-0000-0000-000000000000'))
 		FROM warehouses w LEFT JOIN LATERAL (
 			SELECT m.sent_at, u.warehouse_id AS author_company FROM support_messages m JOIN users u ON u.id = m.author_id
 			WHERE m.warehouse_id = w.id ORDER BY m.id DESC LIMIT 1
 		) m ON true
 		WHERE `+condition, args...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (c api.Company, err error) {
-		err = row.Scan(&c.Id, &c.Name, &c.Active, &c.Version, &c.AwaitingReply, &c.LastMessageAt)
+		err = row.Scan(&c.Id, &c.Name, &c.Active, &c.Version, &c.AwaitingReply, &c.LastMessageAt, &c.UnreadMessages)
 		return c, err
 	})
 }
