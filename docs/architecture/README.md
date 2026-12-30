@@ -12,7 +12,7 @@ The projections are proposals, not decisions. Hosting is still an open decision 
 
 ## Sizes used
 
-The first two rows come from the product specification. The others are assumptions, to replace with measurements from the pilot.
+The first two rows come from the product specification. The owner confirmed 10 users for each company on 2026-12-30. The others are assumptions, to replace with measurements from the pilot.
 
 | | One company | Stage 2 | Stage 3 |
 |---|---|---|---|
