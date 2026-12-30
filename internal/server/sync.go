@@ -20,8 +20,8 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/erp"
 )
 
-// A large ERP takes many pages.
-const syncTimeout = 5 * time.Minute
+// A large ERP takes many pages: the test system of SAP already needs more than 4 minutes.
+const syncTimeout = 20 * time.Minute
 
 // syncErrors are the codes a run can fail with, and what they mean. The ERP's own words only go to the log.
 var syncErrors = map[string]string{
@@ -84,11 +84,7 @@ func (y *Syncer) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for scheduled := true; ; {
 		if scheduled {
-			_, err := y.db.Exec(ctx, `
-				INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses w
-				WHERE active AND ($1 OR EXISTS (SELECT FROM erp_connections WHERE warehouse_id = w.id))
-				ON CONFLICT (warehouse_id) WHERE status = 'running' DO NOTHING`, y.source != nil)
-			if err != nil && ctx.Err() == nil {
+			if err := y.openScheduled(ctx); err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "cannot start the scheduled syncs", "error", err)
 			}
 		}
@@ -103,6 +99,17 @@ func (y *Syncer) Run(ctx context.Context) {
 			scheduled = false
 		}
 	}
+}
+
+// openScheduled opens a run for each company, except right after a long one, so its ERP gets a pause.
+func (y *Syncer) openScheduled(ctx context.Context) error {
+	_, err := y.db.Exec(ctx, `
+		INSERT INTO sync_runs (warehouse_id) SELECT id FROM warehouses w
+		WHERE active AND ($1 OR EXISTS (SELECT FROM erp_connections WHERE warehouse_id = w.id))
+			AND NOT EXISTS (SELECT FROM sync_runs WHERE warehouse_id = w.id AND finished_at > now() - $2::interval
+				AND error_code IS DISTINCT FROM 'interrupted')
+		ON CONFLICT (warehouse_id) WHERE status = 'running' DO NOTHING`, y.source != nil, y.interval/2)
+	return err
 }
 
 const runColumns = "id, status, started_at, finished_at, created, updated, error_code"
@@ -189,18 +196,24 @@ func (y *Syncer) importAll(ctx context.Context, run openSync) error {
 	if c, ok := source.(io.Closer); ok {
 		defer c.Close() // a failure only leaves a session in the ERP, which ends by itself
 	}
+	start := time.Now()
 	products, err := source.Products(ctx)
 	if err != nil {
 		return err
 	}
+	productsRead := time.Now()
 	stock, err := source.Stock(ctx)
 	if err != nil {
 		return err
 	}
+	stockRead := time.Now()
 	orders, err := source.Orders(ctx)
 	if err != nil {
 		return err
 	}
+	slog.InfoContext(ctx, "ERP read", "sync_run_id", run.ID, "provider", connection.Provider,
+		"products", len(products), "products_ms", productsRead.Sub(start).Milliseconds(), "stock", len(stock), "stock_ms", stockRead.Sub(productsRead).Milliseconds(),
+		"orders", len(orders), "orders_ms", time.Since(stockRead).Milliseconds())
 	if err := checkImport(products, stock, orders); err != nil {
 		return err
 	}

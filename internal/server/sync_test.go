@@ -284,6 +284,30 @@ func TestSyncerRunsAtTheStartOnScheduleAndOnDemand(t *testing.T) {
 	waitFor("scheduled runs", "SELECT count(*) / 4 FROM sync_runs WHERE status = 'succeeded'")
 }
 
+func TestScheduleGivesTheERPAPause(t *testing.T) {
+	s := newSyncTest(t, nil) // syncs every hour
+	for _, c := range []struct {
+		name, finished, code string
+		want                 int
+	}{
+		{"a long sync just ended", "1 minute", "", 0},
+		{"a quick sync at the last tick", "59 minutes", "", 1},
+		{"a failure just now", "1 minute", "source_unavailable", 0},
+		{"the server stopped during a sync", "1 minute", "interrupted", 1},
+	} {
+		execOwner(t, "DELETE FROM sync_runs")
+		exec(t, `INSERT INTO sync_runs (warehouse_id, status, started_at, finished_at, error_code)
+			SELECT id, CASE $2 WHEN '' THEN 'succeeded' ELSE 'failed' END, now() - interval '2 hours', now() - $1::interval, nullif($2, '')
+			FROM warehouses`, c.finished, c.code)
+		if err := s.syncer.openScheduled(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, "SELECT count(*) FROM sync_runs WHERE status = 'running'"); n != c.want {
+			t.Errorf("%s: %d runs opened, want %d", c.name, n, c.want)
+		}
+	}
+}
+
 func TestSampleFileIsValid(t *testing.T) {
 	fake := erp.Fake{Path: "../erp/sample.json"}
 	products, err := fake.Products(t.Context())

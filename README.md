@@ -84,11 +84,13 @@ They come only from the ERP, every `SYNC_INTERVAL`, on demand and when the ERP c
 | TOTVS Protheus | `genericQuery` on SB1, SB2 and SC9 | Released by credit and stock, and not invoiced |
 | Oracle Fusion Cloud | `itemsV2`, `inventoryOnhandBalances`, `salesOrdersForOrderHub` | Lines in `AWAIT_SHIP` |
 
-**These adapters follow the public documentation and were tested only against servers that imitate it.** Try each one on a real ERP before a customer depends on it. Lexos Hub has no adapter, because its documentation is only open to registered developers.
+**These adapters follow the public documentation, and the tests use servers that imitate it.** Only S/4HANA was tried on a real system: the public test system of SAP, `https://sandbox.api.sap.com/s4hanacloud`, plant `1010`, with a free API key. Try the others before a customer depends on them. Lexos Hub has no adapter, because its documentation is only open to registered developers.
 
 - An order with a line that is not in whole units of the product stays out, and the log says how many did.
 - An order that is no longer ready in the ERP is cancelled here. If it comes back, it is a new order. Orders that were already picked never change.
 - When the ERP, its address or its company changes, products with the same SKU code stay the same product, with their places. The others become inactive, and open orders are cancelled.
+- A sync can take up to 20 minutes. After a long one, the next one waits for at least half of `SYNC_INTERVAL`. A page that fails is tried again twice.
+- An ERP can limit the number of calls. The test system of SAP has a small quota and then answers 500, so use a `SYNC_INTERVAL` of an hour or more with it.
 - The API only connects to public addresses, over HTTPS with a valid certificate.
 - The credentials are encrypted with `ERP_CREDENTIALS_KEY`, which must not be kept with the database. Without the key, no ERP can be connected. If it is lost or replaced, every company must connect again.
 
