@@ -28,7 +28,7 @@ func resetWarehouse(t *testing.T) {
 	// Not t.Context(), which has ended when a test cleans up.
 	_, err := ownerDB.Exec(context.Background(), `
 		ALTER TABLE stock_movements DISABLE TRIGGER stock_movements_insert_only;
-		TRUNCATE stock_movements, sync_runs, picks, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
+		TRUNCATE stock_movements, sync_runs, picks, reservations, picking_sessions, order_lines, orders, count_entries, count_locations, counts, placement_boxes, placements, skus, locations, columns, rooms;
 		ALTER TABLE stock_movements ENABLE TRIGGER stock_movements_insert_only;
 		UPDATE warehouses SET stock_mode = DEFAULT, count_interval_days = DEFAULT, stock_mode_chosen_at = NULL, version = 1;
 		INSERT INTO rooms (warehouse_id, name) SELECT id, 'Sala principal' FROM warehouses`)
@@ -57,8 +57,8 @@ const (
 		SELECT w.id, $1, $2, now() - interval '30 days', (SELECT id FROM users LIMIT 1), now() - $3::interval FROM warehouses w`
 	insertOrder     = "INSERT INTO orders (warehouse_id, erp_id, number, status) SELECT id, gen_random_uuid(), $1, 'open' FROM warehouses"
 	insertPlacement = `INSERT INTO placements (warehouse_id, sku_id, location_id, present, loose_units, total_units,
-			quantity_recorded_at, reserved_units, last_seen_at)
-		SELECT id, $1, $2, $3, $4::bigint, $4::bigint, CASE WHEN $4::bigint IS NOT NULL THEN now() END, $5, now() FROM warehouses`
+			quantity_recorded_at, last_seen_at)
+		SELECT id, $1, $2, $3, $4::bigint, $4::bigint, CASE WHEN $4::bigint IS NOT NULL THEN now() END, now() FROM warehouses`
 )
 
 func addSku(t *testing.T, code string) uuid.UUID {
@@ -198,7 +198,7 @@ func TestChangeToFixedNeedsAFullCount(t *testing.T) {
 	toVolatile()
 
 	column := newColumn(t, admin, "A01", 2)
-	placement := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, nil, 0)
+	placement := insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, nil)
 	refused("no count", "full_count_required")
 
 	cancelled := insert(t, insertCount, "cancelled", true, "1 hour")
@@ -243,11 +243,11 @@ func TestChangeToFixedNeedsAFullCount(t *testing.T) {
 	}
 
 	// Back to volatile: allowed with an order being picked, and the reservations end.
-	exec("UPDATE placements SET reserved_units = 3")
-	exec("UPDATE picking_sessions SET expires_at = now() + interval '1 hour'")
+	hold(t, placement, 3)
+	exec("UPDATE placements SET reported_missing_at = now()")
 	toVolatile()
-	if n := count(t, "SELECT count(*) FROM placements WHERE reserved_units > 0"); n != 0 {
-		t.Errorf("%d placements still reserved", n)
+	if n := count(t, "SELECT (SELECT count(*) FROM reservations) + count(reported_missing_at) FROM placements"); n != 0 {
+		t.Errorf("%d reservations and missing reports are left", n)
 	}
 }
 
@@ -257,7 +257,7 @@ func TestModeChangeWaitsForALayoutChange(t *testing.T) {
 	admin := adminToken(t)
 	decode[api.StockSettings](t, patchSettings(t, admin, `"stockMode":"volatile"`), 200)
 	column := newColumn(t, admin, "A01", 1)
-	insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, 5, 0)
+	insert(t, insertPlacement, addSku(t, "SKU001"), column.Levels[0].Id, true, 5)
 	visitAll(t, insert(t, insertCount, "completed", true, "1 hour"))
 
 	// Holding the code back keeps the new column uncommitted while the mode change starts.

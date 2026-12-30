@@ -152,11 +152,17 @@ func (s *server) UpdateStockSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, settings)
 }
 
-// changeToVolatile ends the reservations. Orders being picked continue without them.
+// changeToVolatile ends the reservations and the missing reports. Orders being picked continue without them.
 func changeToVolatile(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID) error {
 	_, err := tx.Exec(ctx, `
-		UPDATE placements SET reserved_units = 0, version = version + 1
-		WHERE warehouse_id = $1 AND reserved_units > 0`, warehouseID)
+		DELETE FROM reservations r USING placements p WHERE p.id = r.placement_id AND p.warehouse_id = $1`, warehouseID)
+	if err != nil {
+		return err
+	}
+	// Only fixed mode keeps SKUs recorded where they were not found.
+	_, err = tx.Exec(ctx, `
+		UPDATE placements SET reported_missing_at = NULL, version = version + 1
+		WHERE warehouse_id = $1 AND reported_missing_at IS NOT NULL`, warehouseID)
 	return err
 }
 

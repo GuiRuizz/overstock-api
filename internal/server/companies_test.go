@@ -121,23 +121,25 @@ func TestCompaniesDoNotReachEachOther(t *testing.T) {
 	counting := decode[api.Count](t, post(s.admin, "/counts", uuid.NewString(), `{"withQuantities":false}`), 201)
 	staff := addUser(t, api.Staff)
 
+	execOwner(t, "UPDATE placements SET reported_missing_at = now()")
 	theirColumn := newColumn(t, other, "A01", 1)
 	for path, body := range map[string]string{
-		"PATCH /users/" + staff.Id.String():                          `{"version":1,"active":false}`,
-		"PATCH /rooms/" + room.Id.String():                           fmt.Sprintf(`{"version":%d,"name":"x"}`, room.Version),
-		"DELETE /rooms/" + room.Id.String() + "?version=1":           "",
-		"PATCH /columns/" + column.Id.String():                       `{"version":1,"code":"B01"}`,
-		"DELETE /columns/" + column.Id.String() + "?version=1":       "",
-		"GET /locations/" + level.String():                           "",
-		"GET /skus/" + sku.Id.String():                               "",
-		"GET /orders/" + mine[0].Id.String():                         "",
-		"POST /orders/" + mine[0].Id.String() + "/picking/start":     "",
-		"GET /counts/" + counting.Id.String():                        "",
-		"GET /counts/" + counting.Id.String() + "/locations":         "",
-		"GET /counts/" + counting.Id.String() + "/not-found-skus":    "",
-		"POST /counts/" + counting.Id.String() + "/cancel":           "",
-		"POST /placements/" + placement.Id.String() + "/corrections": fmt.Sprintf(`{"version":%d,"quantity":null,"reason":"wrong"}`, placement.Version),
-		"POST /placements/" + placement.Id.String() + "/moves":       fmt.Sprintf(`{"toLocationId":%q}`, theirColumn.Levels[0].Id),
+		"PATCH /users/" + staff.Id.String():                           `{"version":1,"active":false}`,
+		"PATCH /rooms/" + room.Id.String():                            fmt.Sprintf(`{"version":%d,"name":"x"}`, room.Version),
+		"DELETE /rooms/" + room.Id.String() + "?version=1":            "",
+		"PATCH /columns/" + column.Id.String():                        `{"version":1,"code":"B01"}`,
+		"DELETE /columns/" + column.Id.String() + "?version=1":        "",
+		"GET /locations/" + level.String():                            "",
+		"GET /skus/" + sku.Id.String():                                "",
+		"GET /orders/" + mine[0].Id.String():                          "",
+		"POST /orders/" + mine[0].Id.String() + "/picking/start":      "",
+		"POST /orders/" + mine[0].Id.String() + "/picking/reallocate": "",
+		"GET /counts/" + counting.Id.String():                         "",
+		"GET /counts/" + counting.Id.String() + "/locations":          "",
+		"GET /counts/" + counting.Id.String() + "/not-found-skus":     "",
+		"POST /counts/" + counting.Id.String() + "/cancel":            "",
+		"POST /placements/" + placement.Id.String() + "/corrections":  fmt.Sprintf(`{"version":%d,"quantity":null,"reason":"wrong"}`, placement.Version),
+		"POST /placements/" + placement.Id.String() + "/moves":        fmt.Sprintf(`{"toLocationId":%q}`, theirColumn.Levels[0].Id),
 		"POST /placements": fmt.Sprintf(`{"skuId":%q,"locationId":%q}`, sku.Id, theirColumn.Levels[0].Id),
 	} {
 		t.Run(path, func(t *testing.T) {

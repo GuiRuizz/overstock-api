@@ -117,9 +117,9 @@ func TestOrderShowsWhereToGo(t *testing.T) {
 	wantText(t, "tasks", tasks(order(t, c.staff, id)), "SKU001 3 A01-1, SKU002 2 A01-1")
 
 	wantProblem(t, call("GET", "/orders/"+uuid.NewString(), c.staff, ""), 404, "not_found")
-	execOwner(t, "UPDATE warehouses SET stock_mode = 'fixed'")
-	wantProblem(t, call("GET", "/orders/"+id.String(), c.staff, ""), 501, "not_implemented")
-	wantProblem(t, orderCommand(c.staff, id, "picking/start", ""), 501, "not_implemented")
+	if d := decode[api.OrderDetail](t, orderCommand(c.staff, started(t, c.staff, id).Order.Id, "picking/reallocate", ""), 200); lineOf(t, d, "SKU003").MissingUnits != 0 {
+		t.Errorf("volatile mode has missing units: %+v", d.Lines)
+	}
 }
 
 func TestListOrders(t *testing.T) {

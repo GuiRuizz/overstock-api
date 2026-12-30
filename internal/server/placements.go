@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,15 +14,15 @@ import (
 	"github.com/GuiRuizz/overstock-api/internal/api"
 )
 
-// readPlacements returns the placements that match a condition on p, the placement, and $2, the ID.
-func readPlacements(ctx context.Context, q querier, w warehouse, condition string, id uuid.UUID) ([]api.Placement, error) {
+// readPlacements returns the placements that match a condition on p. $1 is the warehouse, and args start at $2.
+func readPlacements(ctx context.Context, q querier, w warehouse, condition string, args ...any) ([]api.Placement, error) {
 	now := time.Now()
 	rows, _ := q.Query(ctx, `
-		SELECT p.id, p.version, p.loose_units, p.total_units, `+boxesOfP+`, p.quantity_recorded_at, p.reserved_units,
+		SELECT p.id, p.version, p.loose_units, p.total_units, `+boxesOfP+`, p.quantity_recorded_at, `+reservedOfP+`,
 			p.last_seen_at, p.reported_missing_at, s.id, s.code, s.name, s.photo_url, l.id, c.id, c.code, l.level
 		FROM placements p JOIN skus s ON s.id = p.sku_id JOIN locations l ON l.id = p.location_id JOIN columns c ON c.id = l.column_id
 		WHERE p.warehouse_id = $1 AND `+condition+`
-		ORDER BY s.code, p.last_seen_at DESC, p.id`, w.id, id)
+		ORDER BY s.code, p.last_seen_at DESC, p.id`, append([]any{w.id}, args...)...)
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (p api.Placement, err error) {
 		var loose, total *int
 		var boxes []api.BoxCount
@@ -297,11 +299,13 @@ func (s *server) CorrectPlacement(w http.ResponseWriter, r *http.Request, placem
 			}
 		} else {
 			counted := quantityOf(*body.Quantity)
-			// shortcut: with releaseReservations the units are released, but no order is told, because
-			// orders do not exist yet; the pull request that adds reservations must update them here.
-			release := body.ReleaseReservations != nil && *body.ReleaseReservations
-			if counted.TotalUnits < p.reservedUnits && !release {
-				return nil, conflict("stock_reserved")
+			if counted.TotalUnits < p.reservedUnits {
+				if body.ReleaseReservations == nil || !*body.ReleaseReservations {
+					return nil, conflict("stock_reserved")
+				}
+				if err := trimToStock(ctx, tx, p.id, counted.TotalUnits); err != nil {
+					return nil, err
+				}
 			}
 			change.quantity = &counted
 			change.present = counted.TotalUnits > 0
@@ -312,6 +316,30 @@ func (s *server) CorrectPlacement(w http.ResponseWriter, r *http.Request, placem
 		}
 		return readPlacement(ctx, tx, wh, placementID)
 	})
+}
+
+func (s *server) ListReportedPlacements(w http.ResponseWriter, r *http.Request, params api.ListReportedPlacementsParams) {
+	limit := pageLimit(params.Limit)
+	after, err := decodeIDCursor(params.Cursor)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	wh, err := loadWarehouse(r.Context(), s.db, currentSession(r.Context()).user.Warehouse.Id, "")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	list, err := readPlacements(r.Context(), s.db, wh, `p.id IN (
+		SELECT id FROM placements WHERE warehouse_id = $1 AND reported_missing_at IS NOT NULL AND ($2::uuid IS NULL OR id > $2)
+		ORDER BY id LIMIT $3)`, after, limit+1)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	slices.SortFunc(list, func(a, b api.Placement) int { return bytes.Compare(a.Id[:], b.Id[:]) })
+	items, next := cutPage(list, limit, func(p api.Placement) string { return p.Id.String() })
+	writeJSON(w, http.StatusOK, api.PlacementPage{Items: items, NextCursor: next})
 }
 
 func (s *server) ListStockMovements(w http.ResponseWriter, r *http.Request, params api.ListStockMovementsParams) {

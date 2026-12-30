@@ -138,7 +138,7 @@ func lockPlacements(ctx context.Context, tx pgx.Tx, ids ...uuid.UUID) (map[uuid.
 	}
 	// A second statement, because the first would show boxes as they were before it waited for the lock.
 	rows, _ := tx.Query(ctx, `
-		SELECT p.id, p.sku_id, p.location_id, p.present, p.reserved_units, p.picked_units, p.last_seen_at, p.version, p.loose_units, p.total_units, `+boxesOfP+`
+		SELECT p.id, p.sku_id, p.location_id, p.present, `+reservedOfP+`, p.picked_units, p.last_seen_at, p.version, p.loose_units, p.total_units, `+boxesOfP+`
 		FROM placements p WHERE p.id = ANY($1)`, ids)
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p placement, err error) {
 		var loose, total *int
@@ -176,6 +176,8 @@ type stockChange struct {
 	// notSeen keeps the last-seen time.
 	notSeen      bool
 	clearMissing bool
+	// markMissing reports that a picker did not find the SKU there, in fixed mode.
+	markMissing bool
 	// onlyIfChanged leaves the history alone when the SKU and quantity stay the same.
 	onlyIfChanged bool
 	reason        api.StockMovementReason
@@ -196,20 +198,18 @@ func applyChange(ctx context.Context, tx pgx.Tx, p placement, c stockChange) err
 	}
 	changed := !reflect.DeepEqual(p.state, after)
 	var loose, total *int
-	reserved := 0
 	if after.Quantity != nil {
 		loose, total = &after.Quantity.LooseUnits, &after.Quantity.TotalUnits
-		reserved = min(p.reservedUnits, *total)
 	}
 	_, err := tx.Exec(ctx, `
-		UPDATE placements SET present = $2, loose_units = $3, total_units = $4, reserved_units = $5,
-			quantity_recorded_at = CASE WHEN $4::bigint IS NULL THEN NULL WHEN $6 THEN clock_timestamp() ELSE quantity_recorded_at END,
-			last_seen_at = CASE WHEN $7 THEN last_seen_at ELSE clock_timestamp() END,
-			picked_units = CASE WHEN $4::bigint IS NULL OR $6 THEN 0 ELSE picked_units + $9 END,
-			reported_missing_at = CASE WHEN $8 THEN NULL ELSE reported_missing_at END,
-			version = version + CASE WHEN $6 OR $8 THEN 1 ELSE 0 END
+		UPDATE placements SET present = $2, loose_units = $3, total_units = $4,
+			quantity_recorded_at = CASE WHEN $4::bigint IS NULL THEN NULL WHEN $5 THEN clock_timestamp() ELSE quantity_recorded_at END,
+			last_seen_at = CASE WHEN $6 THEN last_seen_at ELSE clock_timestamp() END,
+			picked_units = CASE WHEN $4::bigint IS NULL OR $5 THEN 0 ELSE picked_units + $8 END,
+			reported_missing_at = CASE WHEN $7 THEN NULL WHEN $9 THEN clock_timestamp() ELSE reported_missing_at END,
+			version = version + CASE WHEN $5 OR $7 OR $9 THEN 1 ELSE 0 END
 		WHERE id = $1`,
-		p.id, after.Present, loose, total, reserved, changed || c.entered, c.notSeen, c.clearMissing || !c.present, c.pickedUnits)
+		p.id, after.Present, loose, total, changed || c.entered, c.notSeen, c.clearMissing || !c.present, c.pickedUnits, c.markMissing)
 	if err != nil {
 		return err
 	}

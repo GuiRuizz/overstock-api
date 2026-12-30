@@ -247,7 +247,10 @@ func importOrders(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID, orders 
 		return 0, 0, err
 	}
 	_, err = tx.Exec(ctx, "DELETE FROM picking_sessions v USING orders o WHERE o.id = v.order_id AND o.status = 'cancelled'")
-	return added, altered, err
+	if err != nil {
+		return 0, 0, err
+	}
+	return added, altered, trimToLines(ctx, tx, warehouseID)
 }
 
 func countChanges(rows pgx.Rows, _ error) (added, altered int, err error) {
