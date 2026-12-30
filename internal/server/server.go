@@ -225,7 +225,7 @@ func (m router) HandleFunc(pattern string, handler func(http.ResponseWriter, *ht
 		handler = notBuilt
 	}
 	if len(roles) > 0 {
-		handler = m.server.authorize(roles, handler)
+		handler = m.server.authorize(roles, featureOf[pattern], handler)
 	}
 	m.ServeMux.HandleFunc(method+" "+basePath+path, handler)
 }

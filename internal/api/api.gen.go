@@ -120,6 +120,33 @@ func (e ErpConnectionState) Valid() bool {
 	}
 }
 
+// Defines values for Feature.
+const (
+	FeatureBarcode Feature = "barcode"
+	FeatureCounts  Feature = "counts"
+	FeatureHistory Feature = "history"
+	FeatureMoves   Feature = "moves"
+	FeatureOrders  Feature = "orders"
+)
+
+// Valid indicates whether the value is a known member of the Feature enum.
+func (e Feature) Valid() bool {
+	switch e {
+	case FeatureBarcode:
+		return true
+	case FeatureCounts:
+		return true
+	case FeatureHistory:
+		return true
+	case FeatureMoves:
+		return true
+	case FeatureOrders:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LiveEventType.
 const (
 	LiveEventTypeCountChanged    LiveEventType = "count.changed"
@@ -399,7 +426,10 @@ type Company struct {
 	Active bool `json:"active"`
 
 	// AwaitingReply Whether the last support message is from the company.
-	AwaitingReply bool               `json:"awaitingReply"`
+	AwaitingReply bool `json:"awaitingReply"`
+
+	// Features The features that are on, for each platform.
+	Features      CompanyFeatures    `json:"features"`
 	Id            openapi_types.UUID `json:"id"`
 	LastMessageAt *time.Time         `json:"lastMessageAt"`
 	Name          string             `json:"name"`
@@ -415,6 +445,12 @@ type CompanyCreate struct {
 	Name  string     `json:"name"`
 }
 
+// CompanyFeatures The features that are on, for each platform.
+type CompanyFeatures struct {
+	App []Feature `json:"app"`
+	Web []Feature `json:"web"`
+}
+
 // CompanyPage defines model for CompanyPage.
 type CompanyPage struct {
 	Items      []Company `json:"items"`
@@ -423,9 +459,12 @@ type CompanyPage struct {
 
 // CompanyUpdate defines model for CompanyUpdate.
 type CompanyUpdate struct {
-	Active  *bool   `json:"active,omitempty"`
-	Name    *string `json:"name,omitempty"`
-	Version int     `json:"version"`
+	Active *bool `json:"active,omitempty"`
+
+	// Features The features that are on, for each platform.
+	Features *CompanyFeatures `json:"features,omitempty"`
+	Name     *string          `json:"name,omitempty"`
+	Version  int              `json:"version"`
 }
 
 // CompleteRequest defines model for CompleteRequest.
@@ -531,8 +570,11 @@ type CountedSku struct {
 
 // CurrentUser defines model for CurrentUser.
 type CurrentUser struct {
-	DisplayName string             `json:"displayName"`
-	Id          openapi_types.UUID `json:"id"`
+	DisplayName string `json:"displayName"`
+
+	// Features What the company can use on the platform of this session. Empty for the superadmin.
+	Features []Feature          `json:"features"`
+	Id       openapi_types.UUID `json:"id"`
 
 	// Role The roles of users of a company, and `superadmin`, who belongs to none.
 	Role     AccountRole `json:"role"`
@@ -558,6 +600,10 @@ type ErpConnection struct {
 
 // ErpConnectionState `action_required` means an administrator must connect again.
 type ErpConnectionState string
+
+// Feature A part of the system that can be turned off for a company. The web has `orders`, `counts`, `moves`
+// and `history`. The app has `orders`, `counts` and `barcode`, which is reading codes with the camera.
+type Feature string
 
 // FieldError defines model for FieldError.
 type FieldError struct {
@@ -1674,7 +1720,7 @@ type ServerInterface interface {
 	// DeleteCompany Delete a company that was never used
 	// (DELETE /companies/{companyId})
 	DeleteCompany(w http.ResponseWriter, r *http.Request, companyId CompanyId, params DeleteCompanyParams)
-	// UpdateCompany Rename, activate or deactivate a company
+	// UpdateCompany Rename, activate or deactivate a company, or choose its features
 	// (PATCH /companies/{companyId})
 	UpdateCompany(w http.ResponseWriter, r *http.Request, companyId CompanyId)
 	// ListCompanySupportMessages Conversation with a company

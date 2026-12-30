@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -106,7 +107,7 @@ func TestSignInFromTheApp(t *testing.T) {
 	}
 
 	me := decode[api.CurrentUser](t, call("GET", "/me", *resp.Token, ""), 200)
-	if me != resp.User || me.Id != user.Id || me.Role != api.AccountStaff || me.Warehouse.Name == "" {
+	if !reflect.DeepEqual(me, resp.User) || me.Id != user.Id || me.Role != api.AccountStaff || me.Warehouse.Name == "" {
 		t.Errorf("me = %+v, sign-in said %+v", me, resp.User)
 	}
 
