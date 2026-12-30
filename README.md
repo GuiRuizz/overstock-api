@@ -35,7 +35,7 @@ You need Go; the version in `go.mod` is downloaded if yours is older. Docker is 
 
    ```sh
    go run ./cmd/overstock-api migrate
-   go run ./cmd/overstock-api superadmin gui "Gui Ruiz"
+   go run ./cmd/overstock-api superadmin ana "Ana Souza"
    go run ./cmd/overstock-api serve
    ```
 
