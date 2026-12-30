@@ -11,7 +11,7 @@ Nothing is deployed yet. The API, PostgreSQL and MinIO run on a development PC, 
 | Part | What it does |
 |---|---|
 | Web | React single-page app for administrators, stock staff and the superadmin. It needs the same address as the API |
-| App | Flutter, Android. Orders and picking. Counts are not in the app yet |
+| App | Flutter, Android. Orders, picking and counts, with barcode reading |
 | 3D viewer | One Three.js implementation, built in `overstock-web`. The app shows it in a WebView, without network access |
 | API | One Go process: HTTP, the ERP sync and an hourly cleanup |
 | PostgreSQL 18 | All data of all companies, separated by `warehouse_id` |
@@ -30,7 +30,6 @@ Nothing is deployed yet. The API, PostgreSQL and MinIO run on a development PC, 
 ## Not built yet
 
 - Live updates (`GET /events`). Screens reload, and the support pages of the web ask again every 15 or 30 seconds.
-- Picking in fixed mode, `reallocate`, and the list of items reported missing.
 - An adapter for a real ERP, and a connection for each company.
 - Metrics, alarms, backups and any production environment.
 
